@@ -1,0 +1,13 @@
+# Local data (SQLite DB, generated reports, outbox drafts, logs)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/

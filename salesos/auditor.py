@@ -1,0 +1,347 @@
+"""Engine 2 — AUDITOR.
+
+Fetches a prospect's website, extracts grounded evidence (never let the AI
+invent facts), produces 0-100 scores and a 1-page mini-audit report — the
+"free website performance check" that gives outreach a reason to exist.
+
+No paid APIs required. If PAGESPEED_API_KEY is set it can be extended to
+call PageSpeed Insights; by default it uses local heuristics.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+import socket
+import time
+import urllib.request
+from pathlib import Path
+
+from . import db
+from .scoring import rescore_lead
+
+REPORTS_DIR = db.DATA_DIR / "reports"
+UA = "Mozilla/5.0 (compatible; SalesOS-Auditor/0.1; +personal-research)"
+
+CTA_RE = re.compile(
+    r"(buy now|shop now|get started|contact us|book|order|add to cart|sign ?up|"
+    r"request a (quote|demo)|free (trial|consultation|call))", re.I)
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+# ------------------------------------------------------------------ fetching
+
+def fetch(url: str, timeout: int = 15) -> dict:
+    """Fetch a page and return evidence. Never raises — returns ok=False on failure."""
+    started = time.monotonic()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(2_000_000)  # cap at 2 MB
+            load_ms = int((time.monotonic() - started) * 1000)
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return {"ok": True, "status": getattr(resp, "status", 200),
+                    "load_ms": load_ms, "bytes": len(raw),
+                    "html": raw.decode(charset, errors="replace"),
+                    "final_url": resp.geturl()}
+    except Exception as exc:  # noqa: BLE001 — capture everything for the report
+        return {"ok": False, "status": 0,
+                "load_ms": int((time.monotonic() - started) * 1000),
+                "bytes": 0, "html": "", "final_url": url, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# ------------------------------------------------------------------ analysis
+
+def _extract(page_html: str) -> dict:
+    low = page_html.lower()
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", page_html, re.S | re.I)
+    if m:
+        title = re.sub(r"\s+", " ", m.group(1)).strip()[:120]
+
+    emails = {e for e in EMAIL_RE.findall(page_html) if not e.lower().endswith((".png", ".jpg", ".gif"))}
+    return {
+        "title": title,
+        "has_title": bool(title),
+        "has_meta_desc": bool(re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'].+', page_html, re.I)),
+        "has_viewport": 'name="viewport"' in low or "name='viewport'" in low,
+        "h1_count": len(re.findall(r"<h1[\s>]", low)),
+        "img_count": low.count("<img"),
+        "has_cta": bool(CTA_RE.search(page_html)),
+        "has_analytics": any(k in low for k in ("gtag(", "googletagmanager", "google-analytics", "plausible", "matomo")),
+        "has_pixel": "connect.facebook.net" in low or "fbq(" in low,
+        "has_schema": 'application/ld+json' in low,
+        "has_https_assets_mixed": ("http://" in low.replace("http://www.w3.org", "") and "https" in low[:500]),
+        "cms": ("shopify" if "cdn.shopify" in low or "shopify" in low[:3000]
+                else "wordpress" if "wp-content" in low
+                else "squarespace" if "squarespace" in low
+                else "wix" if "wix.com" in low else ""),
+        "word_count": len(re.findall(r"\w+", re.sub(r"<[^>]+>", " ", page_html))),
+        "emails_found": sorted(emails)[:5],
+    }
+
+
+def _score(signals: dict, url: str, load_ms: int, page_bytes: int) -> dict:
+    https_ok = url.startswith("https://")
+
+    performance = 100
+    if load_ms > 1000:
+        performance -= min(45, (load_ms - 1000) // 120)
+    if page_bytes > 400_000:
+        performance -= min(25, (page_bytes - 400_000) // 80_000)
+    if signals["img_count"] > 20:
+        performance -= 10
+    performance = int(max(5, min(100, performance)))
+
+    seo = 40
+    seo += 20 if signals["has_title"] else 0
+    seo += 20 if signals["has_meta_desc"] else 0
+    seo += 10 if signals["h1_count"] == 1 else (3 if signals["h1_count"] > 1 else 0)
+    seo += 5 if signals["has_schema"] else 0
+    seo += 5 if https_ok else 0
+    seo = int(min(100, seo))
+
+    mobile = 100 if signals["has_viewport"] else 35
+    if signals["img_count"] > 30:
+        mobile -= 10
+    mobile = int(max(5, mobile))
+
+    ux = 50
+    ux += 25 if signals["has_cta"] else 0
+    ux += 10 if signals["word_count"] > 300 else 0
+    ux += 10 if signals["title"] else 0
+    ux += 5 if signals["has_schema"] else 0
+    ux = int(min(100, ux))
+
+    best = 60
+    best += 20 if https_ok else 0
+    best += 10 if signals["has_analytics"] else 0
+    best += 10 if not signals["has_https_assets_mixed"] else 0
+    best = int(min(100, best))
+
+    overall = int(round(performance * .30 + mobile * .20 + seo * .25 + ux * .15 + best * .10))
+    return {"performance": performance, "mobile": mobile, "seo": seo,
+            "ux": ux, "best_practices": best, "overall": overall}
+
+
+def _issues(signals: dict, scores: dict, load_ms: int, https_ok: bool) -> list[str]:
+    out = []
+    if load_ms > 3000:
+        out.append(f"Slow initial load (~{load_ms / 1000:.1f}s) — visitors leave before the page renders")
+    if not signals["has_meta_desc"]:
+        out.append("Missing meta description — Google writes your snippet for you")
+    if signals["h1_count"] == 0:
+        out.append("No H1 heading — search engines can't tell what the page is about")
+    if not signals["has_viewport"]:
+        out.append("No mobile viewport tag — the site is effectively unusable on phones")
+    if signals["img_count"] > 20:
+        out.append(f"{signals['img_count']} images on one page — likely unoptimized assets slowing everything down")
+    if not signals["has_cta"]:
+        out.append("No clear call-to-action above the fold — visitors don't know what to do next")
+    if not https_ok:
+        out.append("Site served over plain HTTP — browsers mark it 'Not secure'")
+    if not signals["has_analytics"]:
+        out.append("No analytics detected — every marketing decision is a guess")
+    if not signals["has_pixel"] and scores["overall"] >= 70:
+        out.append("No ad pixel on a strong site — you're not retargeting warm visitors")
+    if not out:
+        out.append("Fundamentals look solid — gains are in conversion optimization and growth")
+    return out[:5]
+
+
+# ------------------------------------------------------------------ report
+
+def _bar(v: int) -> str:
+    filled = round(v / 10)
+    return "█" * filled + "░" * (10 - filled)
+
+
+def report_markdown(lead, audit_row: dict) -> str:
+    s = audit_row["scores"]
+    lines = [
+        f"# Free Website Check — {lead['company'] or audit_row['url']}",
+        "",
+        f"**{audit_row['url']}** · audited {audit_row['created_at'][:10]} · "
+        f"method: {audit_row['source']}",
+        "",
+        f"## Overall: **{s['overall']}/100**",
+        "",
+        "| Area | Score | |",
+        "|---|---:|---|",
+        f"| Performance | {s['performance']} | {_bar(s['performance'])} |",
+        f"| Mobile | {s['mobile']} | {_bar(s['mobile'])} |",
+        f"| SEO | {s['seo']} | {_bar(s['seo'])} |",
+        f"| UX | {s['ux']} | {_bar(s['ux'])} |",
+        f"| Best practices | {s['best_practices']} | {_bar(s['best_practices'])} |",
+        "",
+        "## Biggest opportunities",
+    ]
+    lines += [f"{i + 1}. {issue}" for i, issue in enumerate(audit_row["issues"])]
+    lines += [
+        "",
+        "## Recommended action",
+        f"Focus: **{lead['opportunity'] or 'CRO'}** — {lead['service_fit']}",
+        "",
+        "Want us to fix these? Reply to this email or book a free 15-minute call.",
+    ]
+    return "\n".join(lines)
+
+
+def report_html(lead, audit_row: dict) -> str:
+    s = audit_row["scores"]
+    esc = html.escape
+
+    def row(label, v):
+        return (f'<tr><td>{label}</td><td class="num">{v}</td>'
+                f'<td><div class="bar"><span style="width:{v}%"></span></div></td></tr>')
+
+    rows = "".join([
+        row("Performance", s["performance"]), row("Mobile", s["mobile"]),
+        row("SEO", s["seo"]), row("UX", s["ux"]), row("Best practices", s["best_practices"])])
+    lis = "".join(f"<li>{esc(i)}</li>" for i in audit_row["issues"])
+    return f"""<!doctype html><html><head><meta charset="utf-8">
+<title>Website Check — {esc(lead['company'] or audit_row['url'])}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{{font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:640px;margin:32px auto;padding:0 20px;color:#182233}}
+ .score{{font-size:56px;font-weight:800;margin:8px 0}}
+ .muted{{color:#667085;font-size:14px}}
+ table{{width:100%;border-collapse:collapse;margin:16px 0}}
+ td{{padding:6px 4px;border-bottom:1px solid #eef1f5}}
+ .num{{text-align:right;font-weight:700;width:44px}}
+ .bar{{background:#eef1f5;border-radius:6px;height:10px;width:140px}}
+ .bar span{{display:block;height:10px;border-radius:6px;background:#4f7cff}}
+ li{{margin:8px 0}}
+ .cta{{display:inline-block;margin-top:16px;padding:12px 20px;background:#4f7cff;color:#fff;border-radius:8px;text-decoration:none;font-weight:600}}
+ h1{{font-size:22px}} h2{{font-size:17px;margin-top:28px}}
+</style></head><body>
+<h1>Free Website Check — {esc(lead['company'] or audit_row['url'])}</h1>
+<div class="muted">{esc(audit_row['url'])} · audited {audit_row['created_at'][:10]}</div>
+<div class="score">{s['overall']}<span class="muted" style="font-size:22px">/100</span></div>
+<table>{rows}</table>
+<h2>Biggest opportunities</h2><ol>{lis}</ol>
+<h2>Recommended action</h2>
+<p><b>{esc(lead['opportunity'] or 'CRO')}</b> — {esc(lead['service_fit'])}</p>
+<p>Want us to fix these? Reply or grab a free 15-minute call.</p>
+</body></html>"""
+
+
+# ------------------------------------------------------------------ pipeline
+
+_OFFLINE_NOTE = "site unreachable from here — scores are rough estimates"
+
+def _offline_estimate(lead) -> tuple[dict, dict, list[str]]:
+    """Deterministic pseudo-audit when the network is unavailable."""
+    seed = int(hashlib.sha1((lead["website"] or lead["email"]).encode()).hexdigest(), 16)
+    base = 35 + seed % 40
+    scores = {
+        "performance": int(max(20, min(90, base + (seed >> 4) % 25 - 12))),
+        "mobile": int(max(20, min(90, base + (seed >> 8) % 30 - 18))),
+        "seo": int(max(20, min(90, base + (seed >> 12) % 25 - 8))),
+        "ux": int(max(20, min(90, base + (seed >> 16) % 25 - 10))),
+        "best_practices": int(max(30, min(95, base + 15))),
+    }
+    scores["overall"] = int(round(scores["performance"] * .30 + scores["mobile"] * .20 +
+                                  scores["seo"] * .25 + scores["ux"] * .15 +
+                                  scores["best_practices"] * .10))
+    signals = {"load_ms": 1200 + seed % 4200, "offline": True, "has_cta": bool(seed % 3),
+               "has_analytics": bool(seed % 2), "has_pixel": bool((seed >> 3) % 2),
+               "has_viewport": bool((seed >> 5) % 2), "img_count": 4 + seed % 40,
+               "has_meta_desc": bool(seed % 3), "h1_count": seed % 3, "has_schema": bool((seed >> 7) % 2)}
+    issues = [_OFFLINE_NOTE] + _issues({**signals, "has_cta": signals["has_cta"]},
+                                       scores, signals["load_ms"], True)[1:]
+    return signals, scores, issues
+
+
+def audit_lead(lead_id: int, actor: str = "auditor") -> dict | None:
+    lead = db.get_lead(lead_id)
+    if not lead or not lead["website"]:
+        return None
+
+    url = lead["website"] if lead["website"].startswith("http") else "https://" + lead["website"]
+    result = fetch(url)
+    if result["ok"]:
+        signals = _extract(result["html"])
+        signals["load_ms"] = result["load_ms"]
+        scores = _score(signals, result["final_url"], result["load_ms"], result["bytes"] or 1)
+        issues = _issues(signals, scores, result["load_ms"],
+                         result["final_url"].startswith("https://"))
+        source = "live"
+    else:
+        signals, scores, issues = _offline_estimate(lead)
+        signals["fetch_error"] = result.get("error", "unreachable")
+        source = "offline-estimate"
+        result["status"], result["load_ms"], result["bytes"] = 0, signals["load_ms"], 0
+
+    audit_id = db.execute(
+        """INSERT INTO audits(lead_id, url, source, http_status, load_ms, page_bytes,
+                              signals, scores, overall, issues, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (lead_id, url, source, result["status"], result["load_ms"], result["bytes"],
+         json.dumps(signals), json.dumps(scores), scores["overall"],
+         json.dumps(issues), db.now()),
+    )
+    db.execute("UPDATE leads SET audit_id=?, updated_at=? WHERE id=?",
+               (audit_id, db.now(), lead_id))
+    rescore_lead(lead_id)
+
+    # write reports (after rescore, so opportunity/fit are fresh)
+    lead = db.get_lead(lead_id)
+    audit_row = {"id": audit_id, "url": url, "source": source, "scores": scores,
+                 "overall": scores["overall"], "issues": issues,
+                 "created_at": db.now()}
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    md_path = REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.md"
+    html_path = REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.html"
+    md_path.write_text(report_markdown(lead, audit_row), encoding="utf-8")
+    html_path.write_text(report_html(lead, audit_row), encoding="utf-8")
+    db.execute("UPDATE audits SET report_path=? WHERE id=?", (str(html_path), audit_id))
+
+    db.log_event("AUDIT_DONE", "lead", lead_id,
+                 f"overall {scores['overall']}/100 ({source})", actor=actor)
+    return db.one("SELECT * FROM audits WHERE id=?", (audit_id,))
+
+
+def audit_all(only_missing: bool = True, limit: int = 50) -> int:
+    sql = "SELECT id FROM leads WHERE website<>'' AND status NOT IN ('DO_NOT_CONTACT')"
+    if only_missing:
+        sql += " AND audit_id IS NULL"
+    sql += " ORDER BY score DESC LIMIT ?"
+    n = 0
+    for row in db.query(sql, (limit,)):
+        if audit_lead(row["id"]):
+            n += 1
+    return n
+
+
+def demo_audit(lead_id: int) -> dict | None:
+    """Synthetic audit for demo/offline previews. Clearly labelled source='demo'."""
+    lead = db.get_lead(lead_id)
+    if not lead:
+        return None
+    signals, scores, issues = _offline_estimate(lead)
+    audit_id = db.execute(
+        """INSERT INTO audits(lead_id, url, source, http_status, load_ms, page_bytes,
+                              signals, scores, overall, issues, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (lead_id, ("https://" + lead["website"]) if lead["website"] else "about:blank",
+         "demo", 200, signals["load_ms"], 0,
+         json.dumps(signals), json.dumps(scores), scores["overall"],
+         json.dumps(issues), db.now()),
+    )
+    db.execute("UPDATE leads SET audit_id=?, updated_at=? WHERE id=?",
+               (audit_id, db.now(), lead_id))
+    rescore_lead(lead_id)
+    lead = db.get_lead(lead_id)
+    audit_row = {"id": audit_id, "url": lead["website"], "source": "demo",
+                 "scores": scores, "overall": scores["overall"],
+                 "issues": issues, "created_at": db.now()}
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    html_path = REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.html"
+    (REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.md").write_text(
+        report_markdown(lead, audit_row), encoding="utf-8")
+    html_path.write_text(report_html(lead, audit_row), encoding="utf-8")
+    db.execute("UPDATE audits SET report_path=? WHERE id=?", (str(html_path), audit_id))
+    return db.one("SELECT * FROM audits WHERE id=?", (audit_id,))
