@@ -340,7 +340,7 @@ def run(host: str = "0.0.0.0", port: int | None = None) -> None:
     port = port or int(os.environ.get("PORT", "8000"))
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer((host, port), Handler)
-    print(f"Agency Command Center → http://{host}:{port}")
+    print(f"TRIO OS Command Center → http://{host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

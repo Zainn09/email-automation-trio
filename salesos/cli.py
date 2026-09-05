@@ -199,7 +199,7 @@ def cmd_stats(_):
     from .server import _stats
     s = _stats()
     print(f"""
-╔════════════════ AGENCY COMMAND CENTER ════════════════╗
+╔═════════════════ TRIO OS · COMMAND CENTER ════════════╗
   Leads             {s['leads']:<5}  Prospects      {s['prospects']:<5}
   Audited           {s['audited']:<5}  Drafts ready   {s['drafts']:<5}
   Approved          {s['approved']:<5}  Sent total     {s['sent_total']:<5}
