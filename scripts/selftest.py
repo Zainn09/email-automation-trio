@@ -116,10 +116,31 @@ g = db.get_lead_by_email("info@greengym.fit")
 ok, reasons = safety.can_send(g, db.get_campaign(cid))
 check("can_send blocks suppressed", not ok)
 
+print("── bounces ──")
+rb = prospector.add_lead("ghost@deadmail.example", company="Ghost Co",
+                         website="deadmail.example")
+check("bounce target lead added", rb["ok"])
+auditor.demo_audit(rb["id"])
+outreach.draft_initial(cid, limit=50)
+ghost_draft = db.one("SELECT COUNT(*) AS n FROM messages WHERE lead_id=? AND status='DRAFT'",
+                     (rb["id"],))["n"]
+check("bounce target has a live draft", ghost_draft == 1)
+safety.mark_bounce("ghost@deadmail.example", note="550 5.1.1 test", actor="test")
+check("bounced lead suppressed", safety.is_suppressed("ghost@deadmail.example"))
+check("bounced lead is DO_NOT_CONTACT",
+      db.get_lead_by_email("ghost@deadmail.example")["status"] == "DO_NOT_CONTACT")
+check("bounce cancels the live draft",
+      db.one("SELECT COUNT(*) AS n FROM messages WHERE lead_id=? AND status='DRAFT'",
+             (rb["id"],))["n"] == 0)
+check("bounce reason recorded", db.one(
+    "SELECT source FROM suppression WHERE email='ghost@deadmail.example'")["source"]
+    == "bounce-report")
+
 print("── server stats ──")
 from salesos.server import _stats  # noqa: E402
 
 s = _stats()
-check("stats coherent", s["sent_total"] >= 2 and s["replied"] >= 1 and s["suppressed"] >= 1)
+check("stats coherent", s["sent_total"] >= 2 and s["replied"] >= 1
+      and s["suppressed"] >= 2 and s["bounced"] >= 1)
 
 print(f"\n✅ {PASS} checks passed — pipeline is working end to end")
