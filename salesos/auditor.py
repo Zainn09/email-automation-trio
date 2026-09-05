@@ -205,17 +205,17 @@ def report_html(lead, audit_row: dict) -> str:
 <title>Website Check — {esc(lead['company'] or audit_row['url'])}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
- body{{font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:640px;margin:32px auto;padding:0 20px;color:#182233}}
- .score{{font-size:56px;font-weight:800;margin:8px 0}}
+ body{{font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;max-width:640px;margin:32px auto;padding:0 20px;color:#17202e}}
+ .score{{font-size:56px;font-weight:700;margin:8px 0;letter-spacing:-.02em}}
  .muted{{color:#667085;font-size:14px}}
  table{{width:100%;border-collapse:collapse;margin:16px 0}}
- td{{padding:6px 4px;border-bottom:1px solid #eef1f5}}
- .num{{text-align:right;font-weight:700;width:44px}}
- .bar{{background:#eef1f5;border-radius:6px;height:10px;width:140px}}
- .bar span{{display:block;height:10px;border-radius:6px;background:#4f7cff}}
+ td{{padding:7px 4px;border-bottom:1px solid #eef0f3}}
+ .num{{text-align:right;font-weight:600;width:44px}}
+ .bar{{background:#eef0f4;border-radius:6px;height:10px;width:140px}}
+ .bar span{{display:block;height:10px;border-radius:6px;background:#2563eb}}
  li{{margin:8px 0}}
- .cta{{display:inline-block;margin-top:16px;padding:12px 20px;background:#4f7cff;color:#fff;border-radius:8px;text-decoration:none;font-weight:600}}
- h1{{font-size:22px}} h2{{font-size:17px;margin-top:28px}}
+ .cta{{display:inline-block;margin-top:16px;padding:12px 20px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none;font-weight:600}}
+ h1{{font-size:22px}} h2{{font-size:16px;margin-top:28px;color:#17202e}}
 </style></head><body>
 <h1>Free Website Check — {esc(lead['company'] or audit_row['url'])}</h1>
 <div class="muted">{esc(audit_row['url'])} · audited {audit_row['created_at'][:10]}</div>
