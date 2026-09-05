@@ -177,6 +177,11 @@ def cmd_stop_contact(a):
     _print(safety.stop_contact(a.email, reason=a.reason, actor="cli"))
 
 
+def cmd_bounce(a):
+    db.init_db()
+    _print(safety.mark_bounce(a.email, note=a.note or "", actor="cli"))
+
+
 def cmd_pause_all(_):
     db.init_db()
     safety.pause_all(actor="cli")
@@ -309,6 +314,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", default="opt-out")
     s.set_defaults(fn=cmd_stop_contact)
 
+    s = sub.add_parser("bounce", help="register a hard bounce (auto-suppresses)")
+    s.add_argument("action", choices=["mark"])
+    s.add_argument("email", nargs="?")
+    s.add_argument("--note", help="e.g. the mailer-daemon error code")
+    s.set_defaults(fn=cmd_bounce)
+
     sub.add_parser("pause-all", help="GLOBAL kill switch").set_defaults(fn=cmd_pause_all)
     sub.add_parser("resume-all").set_defaults(fn=cmd_resume_all)
     sub.add_parser("stats", help="terminal command center").set_defaults(fn=cmd_stats)
@@ -341,6 +352,9 @@ def main(argv=None) -> None:
         sys.exit(2)
     if args.cmd == "replies" and args.action == "mark" and not args.email:
         print("email required for 'replies mark'", file=sys.stderr)
+        sys.exit(2)
+    if args.cmd == "bounce" and not args.email:
+        print("email required for 'bounce mark'", file=sys.stderr)
         sys.exit(2)
     if args.cmd == "approve" and not (args.all or args.id):
         print("pass --id N or --all", file=sys.stderr)
