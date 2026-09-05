@@ -44,7 +44,7 @@ async function loadStats() {
     ["Drafts ready", s.drafts, "accent"], ["Approved", s.approved, "accent"],
     ["Sent total", s.sent_total, ""], ["Replies", s.replied, "good"],
     ["Calls booked", s.calls, "good"], ["Clients", s.clients, "good"],
-    ["Suppressed", s.suppressed, "warn"],
+    ["Suppressed", s.suppressed, "warn"], ["Bounced", s.bounced, "warn"],
   ];
   $("#stat-cards").innerHTML = cards.map(([l, n, c]) =>
     `<div class="card ${c}"><div class="num">${n}</div><div class="lbl">${l}</div></div>`).join("");
@@ -316,6 +316,14 @@ $("#reply-form").addEventListener("submit", async (e) => {
   toast(r.ok ? `Automation stopped for ${email} — your conversation now` : r.error, !r.ok);
   e.target.reset();
   loadStats();
+});
+$("#bounce-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(e.target));
+  await post("/api/bounces/mark", body);
+  toast(`${body.email} marked as bounced — suppressed forever`);
+  e.target.reset();
+  loadSafety(); loadStats();
 });
 
 /* ---------- settings ---------- */

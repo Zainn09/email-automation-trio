@@ -150,6 +150,13 @@
         <input name="email" placeholder="they replied from… *" required>
         <button class="ghost">Mark replied → stop sequence</button>
       </form>
+      <h2 style="margin-top:20px">↩️ Mark a bounce</h2>
+      <p class="muted">A dead address goes to suppression — never mail it twice:</p>
+      <form id="bounce-form" class="form-grid">
+        <input name="email" placeholder="bounced address… *" required>
+        <input name="note" placeholder="mailer-daemon error (optional)">
+        <button class="ghost">Mark bounced → suppress</button>
+      </form>
     </div>
   </div>
 </section>
