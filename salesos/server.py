@@ -46,6 +46,7 @@ def _stats() -> dict:
         "clients": n("SELECT COUNT(*) AS n FROM leads WHERE status IN ('CLIENT','COMPLETED')"),
         "pipeline": pipeline,
         "suppressed": n("SELECT COUNT(*) AS n FROM suppression"),
+        "bounced": safety.bounce_count(),
         "by_status": {r["status"]: r["n"] for r in db.query(
             "SELECT status, COUNT(*) AS n FROM leads GROUP BY status")},
         "recent": db.dict_rows(db.query(
@@ -223,6 +224,10 @@ def api_post(path: str, body: dict, params: dict) -> tuple[int, object]:
     if path == "/api/replies/mark":
         return 200, inbox.mark(body.get("email", ""), note=body.get("note", ""),
                                actor="human")
+
+    if path == "/api/bounces/mark":
+        return 200, {"ok": True, **safety.mark_bounce(
+            body.get("email", ""), note=body.get("note", ""), actor="human")}
 
     if path == "/api/replies/scan":
         return 200, inbox.scan_imap()
