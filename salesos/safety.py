@@ -90,6 +90,21 @@ def is_suppressed(email: str) -> bool:
                   (email.strip().lower(),)) is not None
 
 
+def mark_bounce(email: str, note: str = "", actor: str = "system") -> dict:
+    """A hard bounce means the address is dead. Mailing it again actively
+    damages sender reputation, so it goes straight to the global suppression
+    list — same permanence as an opt-out, different reason code."""
+
+    email = email.strip().lower()
+    result = stop_contact(email, reason="bounced", source="bounce-report", actor=actor)
+    db.log_event("BOUNCE_MARKED", "email", email, note, actor=actor)
+    return result
+
+
+def bounce_count() -> int:
+    return db.one("SELECT COUNT(*) AS n FROM suppression WHERE source='bounce-report'")["n"]
+
+
 # ---------------------------------------------------------------- reply handling
 
 def mark_reply(email: str, note: str = "", actor: str = "system") -> dict:
