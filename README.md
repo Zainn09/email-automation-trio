@@ -46,8 +46,10 @@ python -m salesos.cli show 7                     # read one in full
 python -m salesos.cli approve --all
 python -m salesos.cli send --limit 5             # writes .eml files to data/outbox/
 
-# 4. REPLIES — the moment a human answers, automation steps aside
+# 4. REPLIES & BOUNCES — the moment a human answers (or an address dies),
+#    automation steps aside
 python -m salesos.cli replies mark owner@theshop.com
+python -m salesos.cli bounce mark dead@example.com --note "550 5.1.1 user unknown"
 
 # 5. STATUS as the deal moves
 python -m salesos.cli status owner@theshop.com call_booked
@@ -108,11 +110,12 @@ A ready-to-fill prospect sheet lives at `examples/leads-template.csv`.
 5. **Daily send caps** — global *and* per-campaign, checked at send time
 6. **Duplicate prevention** — DB-level partial unique index: one live message of each kind per lead per campaign, plus can-draft/can-send checks
 7. **Reply detection** — `replies mark` (manual) or `replies scan` (IMAP): flips lead to `REPLIED` and **auto-cancels all pending drafts**
-8. **Opt-out honoured everywhere** — intake refuses suppressed addresses; drafts and sends refuse them too
-9. **Status machine** — automation never touches `REPLIED/CALL_BOOKED/NEGOTIATING/CLIENT/COMPLETED/DO_NOT_CONTACT`
-10. **Full audit log** — every action in the `events` table + dashboard Activity feed
-11. **Human approval for everything important** — sends happen only from the APPROVED queue
-12. **Grounded copy** — the copy engine receives structured audit evidence only; it cannot hallucinate a redesign that never happened
+8. **Bounce handling** — `bounce mark` sends hard bounces to the same permanent suppression list (a dead address mailed twice is reputation damage); the Command Center tracks a Bounced count as a tripwire
+9. **Opt-out honoured everywhere** — intake refuses suppressed addresses; drafts and sends refuse them too
+10. **Status machine** — automation never touches `REPLIED/CALL_BOOKED/NEGOTIATING/CLIENT/COMPLETED/DO_NOT_CONTACT`
+11. **Full audit log** — every action in the `events` table + dashboard Activity feed
+12. **Human approval for everything important** — sends happen only from the APPROVED queue
+13. **Grounded copy** — the copy engine receives structured audit evidence only; it cannot hallucinate a redesign that never happened
 
 ## Copy modes (`copy_mode` setting)
 
