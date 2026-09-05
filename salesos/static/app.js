@@ -1,4 +1,4 @@
-/* Agency OS dashboard — talks to the stdlib API, all relative URLs. */
+/* TRIO OS {Sonu · Manu · Seeba} dashboard — talks to the stdlib API, all relative URLs. */
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
