@@ -1,9 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TRIO OS — Command Center</title>
+<script>
+/* default = dark; a stored choice overrides before first paint (no flash) */
+try {
+  var t = localStorage.getItem("trio-theme");
+  if (t) document.documentElement.dataset.theme = t;
+} catch (e) {}
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,6 +25,7 @@
   </div>
   <div class="header-actions">
     <span id="sent-today" class="pill"></span>
+    <button id="theme-toggle" title="Toggle light / dark mode">☀️</button>
     <button id="kill" class="kill" title="Global kill switch — instantly blocks every send">⛔ PAUSE ALL</button>
   </div>
 </header>

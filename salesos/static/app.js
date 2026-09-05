@@ -3,6 +3,21 @@
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
 
+/* ---------- theme (dark default; choice persists) ---------- */
+const themeBtn = $("#theme-toggle");
+function paintThemeBtn() {
+  const dark = document.documentElement.dataset.theme !== "light";
+  themeBtn.textContent = dark ? "☀️" : "🌙";
+  themeBtn.title = dark ? "Switch to light mode" : "Switch to dark mode";
+}
+themeBtn.addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme !== "light";
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("trio-theme", dark ? "light" : "dark"); } catch (e) {}
+  paintThemeBtn();
+});
+paintThemeBtn();
+
 async function api(path, opts = {}) {
   if (opts.body && typeof opts.body !== "string") {
     opts.body = JSON.stringify(opts.body);
