@@ -65,6 +65,18 @@ python -m salesos.cli mailbox validate reset
 `outbox` mode (the default) until the failing step is understood. Re-run
 `validate reset` after changing mailbox, browser profile, or backend.
 
+## After the checklist: Sprint 8 unlocks
+
+Completing `validate done` is what the controlled autopilot waits for:
+
+```bash
+python -m salesos.cli automation enable     # arms it (refused before this point)
+python -m salesos.cli automation tick       # one pass — drafts follow-ups, sends APPROVED only
+```
+
+If the Gmail session later dies, the autopilot's circuit breaker disarms
+itself; run `mailbox login` again, then `automation enable`.
+
 ## What "verified screenshots" means
 
 Every driver action writes a PNG to `data/sender_logs/` — login checks,
