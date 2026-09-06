@@ -218,6 +218,24 @@ def cmd_mailbox(a):
     if a.action == "login":
         from .pw_gmail import PlaywrightGmailBackend
         return _print(PlaywrightGmailBackend().interactive_login(email))
+    if a.action == "validate":
+        from . import validation
+        if a.vstep == "status":
+            return _print(validation.status())
+        if a.vstep == "login":
+            return _print(validation.step_login(email, actor="cli"))
+        if a.vstep == "draft":
+            if not a.to:
+                return print("--to required (an address you control)", file=sys.stderr) or sys.exit(2)
+            return _print(validation.step_draft(email, a.to, actor="cli"))
+        if a.vstep == "send":
+            if not a.to:
+                return print("--to required (an address you control)", file=sys.stderr) or sys.exit(2)
+            return _print(validation.step_send(email, a.to, actor="cli"))
+        if a.vstep == "done":
+            return _print(validation.validate_done(email, a.confirm_arrived, actor="cli"))
+        if a.vstep == "reset":
+            return _print(validation.invalidate(actor="cli"))
 
 
 def cmd_pause_all(_):
@@ -508,12 +526,18 @@ def build_parser() -> argparse.ArgumentParser:
                    choices=["outbox", "smtp", "playwright_draft", "playwright_send"])
     s.set_defaults(fn=cmd_send)
 
-    s = sub.add_parser("mailbox", help="register/enable/login a sending mailbox")
-    s.add_argument("action", choices=["add", "list", "login", "enable", "disable"])
+    s = sub.add_parser("mailbox", help="register/enable/login/validate a sending mailbox")
+    s.add_argument("action", choices=["add", "list", "login", "enable", "disable",
+                                      "validate"])
     s.add_argument("email", nargs="?")
     s.add_argument("--backend", default="outbox",
                    choices=["outbox", "smtp", "playwright_draft", "playwright_send"])
     s.add_argument("--cap", type=int, default=20)
+    s.add_argument("vstep", nargs="?", choices=["status", "login", "draft", "send",
+                                                "done", "reset"])
+    s.add_argument("--to", help="validation recipient — an address you control")
+    s.add_argument("--confirm-arrived", action="store_true",
+                   help="affirm the real validation send ARRIVED (required by 'validate done')")
     s.set_defaults(fn=cmd_mailbox)
 
     s = sub.add_parser("replies", help="reply handling")
