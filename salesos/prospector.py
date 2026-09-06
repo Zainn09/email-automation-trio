@@ -76,10 +76,14 @@ def add_lead(email: str, contact_name: str = "", company: str = "", website: str
     email = email.strip().lower()
     if safety.is_suppressed(email):
         return {"ok": False, "error": "on global suppression list"}
+    if safety.is_domain_suppressed(email):
+        return {"ok": False, "error": "company domain is suppressed"}
     if db.get_lead_by_email(email):
         return {"ok": False, "error": "duplicate", "duplicate": True}
 
     site = normalize_website(website)
+    if site and safety.is_domain_suppressed(site):
+        return {"ok": False, "error": "company domain is suppressed"}
     now = db.now()
     lead_id = db.execute(
         """INSERT INTO leads(email, contact_name, company, website, phone, source,

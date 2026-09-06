@@ -3,10 +3,8 @@ data/
 *.db
 *.db-wal
 *.db-shm
-
 # Secrets
 .env
-
 # Python
 __pycache__/
 *.pyc
