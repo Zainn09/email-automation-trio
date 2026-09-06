@@ -1,4 +1,4 @@
-# email-automation-trio
+# email-automation-trio SONU-MANU-SEEBA
 
 **A personal Agency OS for a one-person web/design agency** — client-acquisition
 module first, built so automation *assists* a human instead of impersonating one.

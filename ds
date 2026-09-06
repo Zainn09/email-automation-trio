@@ -1,0 +1,16 @@
+*   [33mc5e592c[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m Merge pull request #1 from Zainn09/arena/01a07399-email-automation-trio
+[31m|[m[32m\[m  
+[31m|[m * [33m0589989[m dashboard: dark mode by default with a persistent light/dark toggle
+[31m|[m * [33m66f6288[m dashboard: parameterize every remaining hardcoded colour into CSS vars
+[31m|[m * [33m64dd1eb[m auditor: align 1-page report styling with the new light palette
+[31m|[m * [33mc04130c[m dashboard: replace dark AI-look theme with standard light business palette
+[31m|[m * [33m2eb289a[m dashboard: rebrand to TRIO OS {Sonu · Manu · Seeba}
+[31m|[m * [33mc0a04fd[m tests+docs: cover the bounce flow end-to-end, document it
+[31m|[m * [33m6fa6794[m dashboard: mark-bounce endpoint, Safety-tab form, Bounced tripwire card
+[31m|[m * [33m9deeb7a[m cli: 'bounce mark <email>' command
+[31m|[m * [33m99fb6b5[m safety: mark_bounce() — hard bounces go straight to global suppression
+[31m|[m * [33m6340c8b[m docs: add commit discipline (CONTRIBUTING.md)
+[31m|[m * [33mc9c600f[m Real Lighthouse audits via PageSpeed Insights + deliverability setup guide
+[31m|[m * [33m9a1bb04[m Agency OS Phase 1-3: prospector/auditor/outreach trio + safety engine + command center
+[31m|[m[31m/[m  
+* [33m3de73fb[m[33m ([m[1;31morigin/big-dev[m[33m)[m Initial commit
