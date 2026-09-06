@@ -15,18 +15,29 @@ Design rules from the plan (Sprints 5-7):
 Setup on a real machine:
     pip install playwright && playwright install chromium
     python -m salesos.cli mailbox login you@gmail.com   # one-time manual login
+
+Constrained environments (CI, containers without network access to Google,
+custom Chromium builds): three env overrides, all optional, all defaulting
+to real Gmail with Playwright's own bundled Chromium —
+
+    PW_BASE_URL             e.g. http://127.0.0.1:8964  (validation harness)
+    PW_CHROMIUM_EXECUTABLE  path to a custom chromium binary
+    PW_CHROMIUM_ARGS        extra launch args, space-separated (e.g. --no-sandbox)
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from urllib.parse import quote
 
 from . import db
 
 PROFILES_DIR = db.DATA_DIR / "browser_profiles"
 LOGS_DIR = db.DATA_DIR / "sender_logs"
 
-COMPOSE_URL = "https://mail.google.com/mail/u/0/?view=cm&fs=1&tf=1"
+BASE_URL = os.environ.get("PW_BASE_URL", "https://mail.google.com").rstrip("/")
+COMPOSE_URL = f"{BASE_URL}/mail/u/0/?view=cm&fs=1&tf=1"
 
 
 class PlaywrightGmailBackend:
@@ -47,6 +58,18 @@ class PlaywrightGmailBackend:
             return sync_playwright
         except ImportError:
             return None
+
+    def _launch(self, p, mailbox_email: str, headless: bool):
+        """One launch path for every flow so the env overrides apply uniformly."""
+        kwargs = {"headless": headless}
+        exe = os.environ.get("PW_CHROMIUM_EXECUTABLE", "").strip()
+        if exe:
+            kwargs["executable_path"] = exe
+        extra = os.environ.get("PW_CHROMIUM_ARGS", "").split()
+        if extra:
+            kwargs["args"] = extra
+        return p.chromium.launch_persistent_context(
+            str(self._profile_dir(mailbox_email)), **kwargs)
 
     def _profile_dir(self, mailbox_email: str) -> Path:
         safe = (mailbox_email or "default").replace("@", "_at_").replace(".", "_")
@@ -75,10 +98,9 @@ class PlaywrightGmailBackend:
         email = (mailbox or {}).get("email", "") if isinstance(mailbox, dict) else ""
         try:
             with pw() as p:
-                browser = p.chromium.launch_persistent_context(
-                    str(self._profile_dir(email)), headless=False)
+                browser = self._launch(p, email, headless=True)
                 page = browser.pages[0] if browser.pages else browser.new_page()
-                page.goto("https://mail.google.com/", timeout=30000)
+                page.goto(f"{BASE_URL}/", timeout=30000)
                 logged_in = "accounts.google.com" not in page.url
                 shot = self._shot(page, "login-check")
                 browser.close()
@@ -95,8 +117,7 @@ class PlaywrightGmailBackend:
             return self._unavailable()
         try:
             with pw() as p:
-                browser = p.chromium.launch_persistent_context(
-                    str(self._profile_dir(mailbox_email)), headless=False)
+                browser = self._launch(p, mailbox_email, headless=False)
                 page = browser.pages[0] if browser.pages else browser.new_page()
                 page.goto("https://accounts.google.com/", timeout=30000)
                 db.log_event("PLAYWRIGHT_LOGIN_OPENED", "mailbox", mailbox_email,
@@ -117,15 +138,13 @@ class PlaywrightGmailBackend:
         to = lead["email"]
         try:
             with pw() as p:
-                browser = p.chromium.launch_persistent_context(
-                    str(self._profile_dir(email)), headless=True)
+                browser = self._launch(p, email, headless=True)
                 page = browser.pages[0] if browser.pages else browser.new_page()
-                page.goto("https://mail.google.com/", timeout=30000)
+                page.goto(f"{BASE_URL}/", timeout=30000)
                 if "accounts.google.com" in page.url:
                     browser.close()
                     return {"ok": False, "error": "not logged in — run 'mailbox login' first"}
 
-                from urllib.parse import quote
                 page.goto(f"{COMPOSE_URL}&to={quote(to)}&su={quote(msg['subject'])}"
                           f"&body={quote(msg['body'])}", timeout=30000)
                 page.wait_for_timeout(2500)  # let compose render + autosave
