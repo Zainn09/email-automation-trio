@@ -5,7 +5,7 @@ All demo audits are clearly labelled source='demo'. Fictional companies.
 
 from __future__ import annotations
 
-from . import auditor, db, outreach, prospector
+from . import auditor, db, outreach, pricing, prospector
 
 DEMO_LEADS = [
     {"email": "amina@bloomskincare.pk", "contact_name": "Amina Raza",
@@ -31,6 +31,7 @@ DEMO_LEADS = [
 
 def seed(actor: str = "demo") -> dict:
     db.init_db()
+    pricing.seed_catalog()
     added = 0
     ids = []
     for spec in DEMO_LEADS:
