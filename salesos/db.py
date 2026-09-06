@@ -65,8 +65,11 @@ CREATE TABLE IF NOT EXISTS mailboxes (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     email      TEXT NOT NULL UNIQUE,
     provider   TEXT DEFAULT '',
+    backend    TEXT DEFAULT 'outbox',     -- outbox|smtp|playwright_draft|playwright_send
+    enabled    INTEGER DEFAULT 1,          -- explicitly enabled before ANY use
     daily_cap  INTEGER NOT NULL DEFAULT 20,
     status     TEXT NOT NULL DEFAULT 'ACTIVE',
+    last_error TEXT DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -133,6 +136,174 @@ CREATE TABLE IF NOT EXISTS events (
     detail    TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+
+-- ═══════════════ SALES ENGINE (Phase 4-4.7) ═══════════════
+
+CREATE TABLE IF NOT EXISTS services (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                TEXT NOT NULL UNIQUE,
+    base_price          REAL NOT NULL,
+    min_price           REAL NOT NULL,
+    max_price           REAL NOT NULL,
+    unit                TEXT DEFAULT 'project',
+    default_complexity  TEXT DEFAULT 'LOW',
+    est_hours           REAL DEFAULT 10,
+    active              INTEGER DEFAULT 1,
+    created_at          TEXT NOT NULL
+);
+
+-- Pricing as configuration, not code: one row per (service, factor).
+-- multiplier rows: complexity_low/medium/high, urgency_rush,
+-- scope_page_step, scope_section_step, scope_cap.
+CREATE TABLE IF NOT EXISTS pricing_rules (
+    service_id  INTEGER NOT NULL REFERENCES services(id),
+    factor      TEXT NOT NULL,
+    multiplier  REAL NOT NULL DEFAULT 1.0,
+    add_on      REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (service_id, factor)
+);
+
+CREATE TABLE IF NOT EXISTS quotations (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    number            TEXT UNIQUE,
+    lead_id           INTEGER NOT NULL REFERENCES leads(id),
+    service_id        INTEGER NOT NULL REFERENCES services(id),
+    project_name      TEXT DEFAULT '',
+    scope_answers     TEXT DEFAULT '{}',
+    scope_lines       TEXT DEFAULT '[]',
+    complexity        TEXT DEFAULT 'LOW',
+    complexity_points INTEGER DEFAULT 0,
+    base_price        REAL DEFAULT 0,
+    scope_mult        REAL DEFAULT 1,
+    complexity_mult   REAL DEFAULT 1,
+    urgency_mult      REAL DEFAULT 1,
+    add_ons           REAL DEFAULT 0,
+    suggested         REAL DEFAULT 0,
+    final_price       REAL,
+    min_allowed       REAL DEFAULT 0,
+    max_allowed       REAL DEFAULT 0,
+    est_hours         REAL DEFAULT 0,
+    timeline          TEXT DEFAULT '7-10 business days',
+    revisions         INTEGER DEFAULT 2,
+    validity_days     INTEGER DEFAULT 14,
+    payment_schedule  TEXT DEFAULT '50% upfront, 50% before launch',
+    exclusions        TEXT DEFAULT 'Hosting, domain, third-party app subscriptions and content writing are not included.',
+    terms             TEXT DEFAULT '',
+    status            TEXT NOT NULL DEFAULT 'QUOTATION_DRAFT',
+    doc_path          TEXT DEFAULT '',
+    approved_at       TEXT, sent_at TEXT, viewed_at TEXT, accepted_at TEXT, closed_at TEXT,
+    notes             TEXT DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_quotes_status ON quotations(status);
+
+CREATE TABLE IF NOT EXISTS contracts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+    lead_id      INTEGER NOT NULL REFERENCES leads(id),
+    number       TEXT UNIQUE,
+    status       TEXT NOT NULL DEFAULT 'DRAFT',   -- DRAFT|SENT|SIGNED|CANCELLED
+    doc_path     TEXT DEFAULT '',
+    sent_at      TEXT, signed_at TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS invoices (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+    contract_id  INTEGER REFERENCES contracts(id),
+    lead_id      INTEGER NOT NULL REFERENCES leads(id),
+    number       TEXT UNIQUE,
+    kind         TEXT NOT NULL DEFAULT 'DEPOSIT',  -- DEPOSIT|FINAL|FULL
+    amount_total REAL NOT NULL,
+    amount_due   REAL NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'DRAFT',    -- DRAFT|APPROVED|SENT|PAID|VOID
+    doc_path     TEXT DEFAULT '',
+    due_days     INTEGER DEFAULT 7,
+    approved_at  TEXT, sent_at TEXT, paid_at TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id  INTEGER NOT NULL REFERENCES invoices(id),
+    amount      REAL NOT NULL,
+    method      TEXT DEFAULT '',
+    note        TEXT DEFAULT '',
+    received_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+    lead_id      INTEGER NOT NULL REFERENCES leads(id),
+    name         TEXT DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'READY',    -- READY|ACTIVE|DONE|ON_HOLD
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+-- Company-wide opt-out: "don't contact our company again"
+CREATE TABLE IF NOT EXISTS domain_suppression (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    domain     TEXT NOT NULL UNIQUE,
+    reason     TEXT DEFAULT 'company opt-out',
+    source     TEXT DEFAULT 'manual',
+    created_at TEXT NOT NULL
+);
+
+-- Sprint 7: failed sends become retry jobs with exponential backoff
+CREATE TABLE IF NOT EXISTS sender_jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id      INTEGER NOT NULL REFERENCES messages(id),
+    mailbox         TEXT DEFAULT '',
+    backend         TEXT NOT NULL DEFAULT 'outbox',
+    status          TEXT NOT NULL DEFAULT 'PENDING',   -- PENDING|DONE|DEAD
+    attempts        INTEGER DEFAULT 0,
+    max_attempts    INTEGER NOT NULL DEFAULT 3,
+    next_attempt_at TEXT NOT NULL,
+    last_error      TEXT DEFAULT '',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sender_jobs_due ON sender_jobs(status, next_attempt_at);
+
+-- Phase 5: client onboarding checklist (auto-seeded when a project is created)
+CREATE TABLE IF NOT EXISTS onboarding_items (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id   INTEGER NOT NULL REFERENCES projects(id),
+    key          TEXT NOT NULL,                -- kickoff_call|questionnaire|access|assets|scope_signoff
+    label        TEXT NOT NULL,
+    required     INTEGER NOT NULL DEFAULT 1,   -- required items gate project start
+    status       TEXT NOT NULL DEFAULT 'PENDING',  -- PENDING|DONE|NA
+    note         TEXT DEFAULT '',
+    completed_at TEXT,
+    updated_at   TEXT NOT NULL,
+    UNIQUE(project_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_onboarding_project ON onboarding_items(project_id, status);
+
+-- Phase 6: retention — monthly care plans for completed projects
+CREATE TABLE IF NOT EXISTS care_plans (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id     INTEGER NOT NULL REFERENCES projects(id),
+    lead_id        INTEGER NOT NULL REFERENCES leads(id),
+    tier           TEXT NOT NULL DEFAULT 'light',     -- key into settings.care_plan_tiers
+    name           TEXT DEFAULT '',
+    monthly_price  REAL NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'DRAFT',     -- DRAFT|ACTIVE|PAUSED|CANCELLED
+    doc_path       TEXT DEFAULT '',
+    next_review_at TEXT,                              -- monthly check-in cadence
+    started_at     TEXT,
+    ended_at       TEXT,
+    note           TEXT DEFAULT '',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_care_plans_due ON care_plans(status, next_review_at);
 """
 
 DEFAULT_SETTINGS = {
@@ -141,12 +312,20 @@ DEFAULT_SETTINGS = {
     "follow_up_delay_days": "3",
     "max_follow_ups": "2",
     "sender_mode": "outbox",          # outbox | smtp
+    "max_retry_attempts": "3",
     "copy_mode": "template",          # template | openai | handoff
     "from_name": "Your Name",
     "from_email": "",
     "agency_name": "Your Agency",
     "agency_site": "",
     "booking_link": "",
+    # Phase 6: care-plan catalog as data — edit monthly prices without code
+    "care_plan_tiers": ("{\"light\": {\"label\": \"Care Light\", \"monthly\": 150, "
+                        "\"includes\": \"bug-fix warranty extension, uptime & security checks\"}, "
+                        "\"pro\": {\"label\": \"Care Pro\", \"monthly\": 400, "
+                        "\"includes\": \"Light + 2h content updates/mo + monthly performance report\"}, "
+                        "\"full\": {\"label\": \"Care Full\", \"monthly\": 800, "
+                        "\"includes\": \"Pro + priority fixes + 5h dev/mo\"}}"),
 }
 
 
@@ -173,7 +352,19 @@ def init_db() -> None:
         con.executescript(SCHEMA)
         for k, v in DEFAULT_SETTINGS.items():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+        _migrate(con)
     con.close()
+
+
+def _migrate(con) -> None:
+    """Idempotent column additions for DBs created before the sales engine."""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(mailboxes)")}
+    if "backend" not in cols:
+        con.execute("ALTER TABLE mailboxes ADD COLUMN backend TEXT DEFAULT 'outbox'")
+    if "enabled" not in cols:
+        con.execute("ALTER TABLE mailboxes ADD COLUMN enabled INTEGER DEFAULT 1")
+    if "last_error" not in cols:
+        con.execute("ALTER TABLE mailboxes ADD COLUMN last_error TEXT DEFAULT ''")
 
 
 def query(sql: str, args=()) -> list[sqlite3.Row]:

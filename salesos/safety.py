@@ -90,6 +90,43 @@ def is_suppressed(email: str) -> bool:
                   (email.strip().lower(),)) is not None
 
 
+def _domain_of(addr_or_site: str) -> str:
+    s = (addr_or_site or "").strip().lower()
+    if "@" in s:
+        return s.partition("@")[2]
+    return s.replace("https://", "").replace("http://", "").split("/")[0].replace("www.", "")
+
+
+def stop_domain(domain: str, reason: str = "company opt-out", source: str = "manual",
+                actor: str = "system") -> dict:
+    """'Don't contact our company again' — suppress an entire domain forever.
+    Blocks all current and future leads at that domain across every campaign."""
+
+    domain = _domain_of(domain)
+    if not domain:
+        return {"ok": False, "error": "no domain given"}
+    db.execute(
+        "INSERT INTO domain_suppression(domain, reason, source, created_at) VALUES (?,?,?,?) "
+        "ON CONFLICT(domain) DO UPDATE SET reason=excluded.reason",
+        (domain, reason, source, db.now()))
+    affected = db.query(
+        "SELECT id, email FROM leads WHERE website LIKE ? OR email LIKE ?",
+        (f"%{domain}%", f"%@{domain}"))
+    for lead in affected:
+        stop_contact(lead["email"], reason=f"domain opt-out ({domain})",
+                     source="domain-suppression", actor=actor)
+    db.log_event("STOP_DOMAIN", "domain", domain,
+                 f"{len(affected)} existing lead(s) suppressed; future imports blocked",
+                 actor=actor)
+    return {"ok": True, "domain": domain, "leads_suppressed": len(affected)}
+
+
+def is_domain_suppressed(domain: str) -> bool:
+    domain = _domain_of(domain)
+    return bool(domain) and db.one("SELECT 1 FROM domain_suppression WHERE domain=?",
+                                   (domain,)) is not None
+
+
 def mark_bounce(email: str, note: str = "", actor: str = "system") -> dict:
     """A hard bounce means the address is dead. Mailing it again actively
     damages sender reputation, so it goes straight to the global suppression
@@ -160,6 +197,8 @@ def can_draft(lead, campaign) -> tuple[bool, list[str]]:
         return False, ["lead not found"]
     if is_suppressed(lead["email"]):
         reasons.append("email is on the global suppression list")
+    if is_domain_suppressed(lead["email"]) or (lead["website"] and is_domain_suppressed(lead["website"])):
+        reasons.append("entire company domain is suppressed")
     if lead["opted_out"] or lead["status"] == "DO_NOT_CONTACT":
         reasons.append("lead is DO_NOT_CONTACT / opted out")
     if lead["status"] in ("REPLIED", "CALL_BOOKED", "NEGOTIATING", "CLIENT", "COMPLETED"):

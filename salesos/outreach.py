@@ -51,6 +51,16 @@ def draft_initial(campaign_ref, limit: int = 10, min_score: int = 0) -> dict:
         if not ok:
             skipped.append({"email": lead["email"], "reasons": reasons})
             continue
+        # Policy dedupe: any non-canceled INITIAL blocks a fresh one — a FAILED
+        # message must be retried or explicitly canceled, never silently cloned.
+        existing = db.one(
+            "SELECT status FROM messages WHERE lead_id=? AND campaign_id=? AND kind='INITIAL' "
+            "AND status<>'CANCELED'", (lead["id"], campaign["id"]))
+        if existing:
+            skipped.append({"email": lead["email"],
+                            "reasons": [f"already has INITIAL ({existing['status']}) — "
+                                        f"retry it or cancel before re-drafting"]})
+            continue
         audit = _latest_audit(lead["id"])
         copy = copywriter.generate(lead, audit)
         now = db.now()
@@ -151,6 +161,25 @@ def edit_draft(message_id: int, subject: str, body: str, actor: str = "human") -
 
 # ------------------------------------------------------------------ sending
 
+def _mark_sent(msg_id: int, lead, mail_from: str, ref: str, via: str,
+               kind: str, actor: str) -> None:
+    """Single place where a message becomes SENT — used by live sends and
+    by the retry engine, so lead state can never drift between the two."""
+    now = db.now()
+    db.execute(
+        "UPDATE messages SET status='SENT', sent_at=?, mail_from=?, draft_path=?, "
+        "updated_at=?, error='' WHERE id=?",
+        (now, mail_from, ref, now, msg_id))
+    new_status = "CONTACTED" if lead["status"] == "PROSPECT" else lead["status"]
+    fu_inc = 1 if kind.startswith("FOLLOW_UP") else 0
+    db.execute(
+        "UPDATE leads SET status=?, last_contacted_at=?, "
+        "follow_up_count=follow_up_count+?, updated_at=? WHERE id=?",
+        (new_status, now, fu_inc, now, lead["id"]))
+    db.log_event("MESSAGE_SENT", "message", msg_id,
+                 f"→ {lead['email']} ({kind}) via {via}", actor=actor)
+
+
 def send_pending(limit: int = 10, campaign_ref=None, sender_mode: str | None = None,
                  actor: str = "human") -> dict:
     sql = "SELECT * FROM messages WHERE status='APPROVED'"
@@ -163,44 +192,43 @@ def send_pending(limit: int = 10, campaign_ref=None, sender_mode: str | None = N
     sql += " ORDER BY id LIMIT ?"
     args.append(limit * 2)
 
-    sender = senders.get(sender_mode)
+    # Mailbox routing: an explicitly enabled+active mailbox wins and dictates
+    # the backend; otherwise fall back to the sender_mode setting.
+    mailbox = senders.active_mailbox()
+    backend = senders.get(sender_mode or (mailbox["backend"] if mailbox else None))
     default_from = db.get_setting("from_email", "")
-    active_mailbox = db.one(
-        "SELECT * FROM mailboxes WHERE status='ACTIVE' ORDER BY id LIMIT 1")
 
     sent, blocked, failed = 0, [], []
     for msg in db.query(sql, args):
         if sent >= limit:
             break
         lead, campaign = db.get_lead(msg["lead_id"]), db.get_campaign(msg["campaign_id"])
-        mail_from = msg["mail_from"] or (active_mailbox["email"] if active_mailbox else default_from)
-        ok, reasons = safety.can_send(lead, campaign, active_mailbox)
+        mail_from = msg["mail_from"] or (mailbox["email"] if mailbox else default_from)
+        ok, reasons = safety.can_send(lead, campaign, mailbox)
         if not ok:
             blocked.append({"id": msg["id"], "email": lead["email"] if lead else "?",
                             "reasons": reasons})
             continue
         try:
-            ref = sender({**dict(msg), "mail_from": mail_from}, lead)
-            now = db.now()
-            db.execute(
-                "UPDATE messages SET status='SENT', sent_at=?, mail_from=?, draft_path=?, "
-                "updated_at=?, error='' WHERE id=?",
-                (now, mail_from, ref, now, msg["id"]))
-            new_status = "CONTACTED" if lead["status"] == "PROSPECT" else lead["status"]
-            fu_inc = 1 if msg["kind"].startswith("FOLLOW_UP") else 0
-            db.execute(
-                "UPDATE leads SET status=?, last_contacted_at=?, "
-                "follow_up_count=follow_up_count+?, updated_at=? WHERE id=?",
-                (new_status, now, fu_inc, now, lead["id"]))
-            db.log_event("MESSAGE_SENT", "message", msg["id"],
-                         f"→ {lead['email']} ({msg['kind']}) via {sender.__name__}", actor=actor)
+            result = backend.send({**dict(msg), "mail_from": mail_from}, lead, mailbox)
+            if not result.get("ok"):
+                raise RuntimeError(result.get("error", "sender returned ok=false"))
+            _mark_sent(msg["id"], lead, mail_from, result.get("ref", ""),
+                       result.get("via", backend.name), msg["kind"], actor)
             sent += 1
         except Exception as exc:  # noqa: BLE001
             db.execute("UPDATE messages SET status='FAILED', error=?, updated_at=? WHERE id=?",
                        (str(exc)[:400], db.now(), msg["id"]))
+            if mailbox:
+                db.execute("UPDATE mailboxes SET last_error=? WHERE id=?",
+                           (str(exc)[:300], mailbox["id"]))
             db.log_event("SEND_FAILED", "message", msg["id"], str(exc)[:300], actor=actor)
-            failed.append({"id": msg["id"], "error": str(exc)[:200]})
-    return {"ok": True, "sent": sent, "blocked": blocked, "failed": failed}
+            from . import retries  # lazy: retries imports outreach
+            retries.enqueue(msg["id"], mailbox=mailbox["email"] if mailbox else "",
+                            backend=backend.name, error=str(exc), actor=actor)
+            failed.append({"id": msg["id"], "error": str(exc)[:200], "retry_queued": True})
+    return {"ok": True, "sent": sent, "blocked": blocked, "failed": failed,
+            "backend": backend.name}
 
 
 def export_approved(path: str = "outreach_queue.csv") -> str:
