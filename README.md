@@ -211,6 +211,42 @@ python -m salesos.cli retry process     # sweep due jobs (cron-friendly)
 
 The Command Center stats show retries due/pending/dead.
 
+## Controlled automation (Sprint 8) — the gated autopilot
+
+The plan gates this sprint on **real-world validation of the sender stack**
+(a human completing [docs/REAL-WORLD-VALIDATION.md](docs/REAL-WORLD-VALIDATION.md)
+on the machine that owns the mailbox). The engine honours that in code:
+
+* **Gate 1 — `sender_validated`**: only `mailbox validate done
+  --confirm-arrived` (after visible login, dry-run draft, one real send that
+  **arrived**) can set it. No code path else does.
+* **Gate 2 — `automation_enabled`**: an explicit human `automation enable`,
+  which itself refuses while Gate 1 is closed.
+* **Kill switch**: `pause-all` blocks every tick instantly (and the safety
+  gate re-checks it per message anyway).
+* **Humans approve everything**: the autopilot only ever *drafts* due
+  follow-ups (DRAFT status) and *sends from the APPROVED queue*. It never
+  approves anything.
+* **Its own daily cap** (`automation_daily_cap`, default 10 — tighter than
+  the global cap), counted from the audit log, plus
+  `automation_send_spacing_seconds` (default 60) between sends.
+* **Circuit breaker**: a lost Gmail session (`not logged in`) or an
+  all-failure run disarms the autopilot immediately and logs why — a human
+  must investigate and re-enable. Failed sends go to the retry engine as
+  usual.
+
+```bash
+python -m salesos.cli automation status    # gates, caps, remaining today
+python -m salesos.cli automation enable    # refuses until sender_validated
+python -m salesos.cli automation tick      # one controlled pass (cron-friendly)
+python -m salesos.cli automation watch --interval 300 --max-hours 8
+python -m salesos.cli automation disable   # the off switch (also auto on faults)
+```
+
+Everything is in the `events` audit log (`AUTOMATION_*`, `MESSAGE_SENT`
+with `actor=automation`). If you use cron, pair ticks with
+`retry process` — both are idempotent, both re-check all gates.
+
 ## The pipeline (what the design discussion specified)
 
 ```
@@ -318,7 +354,7 @@ modest, lists clean, and get proper legal advice before scaling.
 | 5. Playwright Gmail — **draft mode** | ✅ done |
 | 6. Playwright human-approved sending | ✅ structure in place — test with a real mailbox (`mailbox login`) |
 | 7. Sender safety hardening (screenshots, retries, failure logs) | ✅ done |
-| 8. Controlled automation | ⬜ after real-world validation of 5–7 |
+| 8. Controlled automation | ✅ built, double-gated — unlocks after [real-world validation](docs/REAL-WORLD-VALIDATION.md) |
 | 5 (client phases). Client onboarding checklist + project gate | ✅ done |
 | 6 (client phases). Retention / care plans | ✅ done |
 
@@ -328,6 +364,7 @@ switch, full activity log. Phase 4.5 state machine, Phase 4.6 contract,
 Phase 4.7 invoice implemented and end-to-end tested (128 selftest checks).
 
 Earlier phases: 1 (prospecting→outreach), 2 (mini-audit + report),
-3 (follow-ups) ✅ — see history. Only remaining: **controlled automation
-(Sprint 8)** — gated on real-world validation of the sender sprints
-exactly as the plan requires; all 15 other sprints/phases are complete.
+3 (follow-ups) ✅ — see history. All 16 sprints/phases are now built.
+Sprint 8's autopilot stays dormant by design until a human completes the
+real-world validation checklist on the sending machine — exactly the gate
+the plan requires.
