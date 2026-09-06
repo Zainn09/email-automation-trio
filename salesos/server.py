@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import auditor, db, inbox, outreach, prospector, safety
+from . import billing, pricing, quotations
 from .scoring import rescore_all
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -47,6 +48,15 @@ def _stats() -> dict:
         "pipeline": pipeline,
         "suppressed": n("SELECT COUNT(*) AS n FROM suppression"),
         "bounced": safety.bounce_count(),
+        "retries_pending": n("SELECT COUNT(*) AS n FROM sender_jobs WHERE status='PENDING'"),
+        "retries_due": n("SELECT COUNT(*) AS n FROM sender_jobs WHERE status='PENDING' "
+                         "AND next_attempt_at<=?", (db.now(),)),
+        "retries_dead": n("SELECT COUNT(*) AS n FROM sender_jobs WHERE status='DEAD'"),
+        "care_plans_active": n("SELECT COUNT(*) AS n FROM care_plans WHERE status='ACTIVE'"),
+        "care_reviews_due": n("SELECT COUNT(*) AS n FROM care_plans WHERE status='ACTIVE' "
+                              "AND next_review_at<=?", (db.now(),)),
+        "mrr": round(float(db.one("SELECT COALESCE(SUM(monthly_price),0) AS n FROM "
+                                  "care_plans WHERE status='ACTIVE'")["n"]), 2),
         "by_status": {r["status"]: r["n"] for r in db.query(
             "SELECT status, COUNT(*) AS n FROM leads GROUP BY status")},
         "recent": db.dict_rows(db.query(
@@ -144,6 +154,72 @@ def api_get(path: str, params: dict) -> tuple[int, object]:
         for r in rows:
             r["sent_today"] = safety.sent_today(mail_from=r["email"])
         return 200, rows
+
+    # ---------------- sales engine ----------------
+
+    if path == "/api/pipeline":
+        rows = db.query("SELECT status, final_price, suggested FROM quotations")
+        closed = ("DECLINED", "EXPIRED", "CANCELLED", "PAID", "PROJECT_READY")
+        open_total = sum(float(r["final_price"] if r["final_price"] is not None else r["suggested"])
+                         for r in rows if r["status"] not in closed)
+        by_status: dict = {}
+        for r in rows:
+            by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+        return 200, {"open_pipeline": round(open_total, 2), "by_status": by_status,
+                     "quotes": len(rows)}
+
+    if path == "/api/services":
+        return 200, db.dict_rows(db.query("SELECT * FROM services ORDER BY name"))
+
+    if path == "/api/quotes":
+        return 200, db.dict_rows(db.query(
+            """SELECT q.*, l.email, l.company, l.contact_name, s.name AS service_name
+               FROM quotations q JOIN leads l ON l.id=q.lead_id
+               JOIN services s ON s.id=q.service_id ORDER BY q.id DESC LIMIT 200"""))
+
+    m = re.fullmatch(r"/api/quote/(\d+)", path)
+    if m:
+        b = quotations.breakdown(int(m.group(1)))
+        return (200, b) if b else (404, {"error": "not found"})
+
+    if path == "/api/contracts":
+        return 200, db.dict_rows(db.query(
+            """SELECT c.*, q.project_name, l.email, l.company FROM contracts c
+               JOIN quotations q ON q.id=c.quotation_id JOIN leads l ON l.id=c.lead_id
+               ORDER BY c.id DESC"""))
+
+    if path == "/api/invoices":
+        rows = db.dict_rows(db.query(
+            """SELECT i.*, q.project_name, l.email, l.company FROM invoices i
+               JOIN quotations q ON q.id=i.quotation_id JOIN leads l ON l.id=i.lead_id
+               ORDER BY i.id DESC"""))
+        for r in rows:
+            r["payments"] = db.dict_rows(db.query(
+                "SELECT amount, method, received_at FROM payments WHERE invoice_id=?", (r["id"],)))
+        return 200, rows
+
+    if path == "/api/projects":
+        from . import onboarding
+        rows = db.dict_rows(db.query(
+            """SELECT p.*, l.email, l.company FROM projects p JOIN leads l ON l.id=p.lead_id
+               ORDER BY p.id DESC"""))
+        for r in rows:
+            r["onboarding"] = onboarding.progress(r["id"])
+        return 200, rows
+
+    m = re.fullmatch(r"/api/project/(\d+)/onboarding", path)
+    if m:
+        from . import onboarding
+        return 200, {"items": onboarding.get_checklist(int(m.group(1))),
+                     "progress": onboarding.progress(int(m.group(1)))}
+
+    if path == "/api/care-plans":
+        from . import retention
+        return 200, retention.list_all()
+
+    if path == "/api/suppression-domains":
+        return 200, db.dict_rows(db.query(
+            "SELECT * FROM domain_suppression ORDER BY id DESC LIMIT 200"))
 
     return 404, {"error": f"unknown endpoint {path}"}
 
@@ -259,6 +335,121 @@ def api_post(path: str, body: dict, params: dict) -> tuple[int, object]:
         from .demo import seed
         return 200, seed()
 
+    # ---------------- sales engine ----------------
+
+    if path == "/api/quote/preview":
+        return 200, pricing.suggest(body.get("service") or body.get("service_id"),
+                                    body.get("answers") or {},
+                                    float(body.get("add_ons", 0) or 0))
+
+    if path == "/api/quote/create":
+        return 200, quotations.create_draft(
+            int(body.get("lead_id", 0) or 0), body.get("service") or body.get("service_id"),
+            body.get("answers") or {}, float(body.get("add_ons", 0) or 0),
+            body.get("project_name", ""))
+
+    m = re.fullmatch(r"/api/quote/(\d+)/(submit|approve|sent|viewed|accept|decline|negotiate|expire|cancel)", path)
+    if m:
+        qid, action = int(m.group(1)), m.group(2)
+        if action == "approve":
+            fp = body.get("final_price")
+            return 200, quotations.approve(qid, final_price=float(fp) if fp not in (None, "") else None)
+        if action in ("decline", "negotiate"):
+            return 200, getattr(quotations, action)(qid, note=body.get("note", ""))
+        fn = {"submit": quotations.submit, "sent": quotations.mark_sent,
+              "viewed": quotations.mark_viewed, "accept": quotations.accept,
+              "expire": quotations.expire, "cancel": quotations.cancel}[action]
+        return 200, fn(qid)
+
+    m = re.fullmatch(r"/api/service/(\d+)", path)
+    if m:
+        svc = pricing.get_service(int(m.group(1)))
+        if not svc:
+            return 404, {"ok": False, "error": "unknown service"}
+        for field, key in (("base_price", "base_price"), ("min_price", "min_price"),
+                           ("max_price", "max_price"), ("est_hours", "est_hours")):
+            if body.get(key) not in (None, ""):
+                db.execute(f"UPDATE services SET {field}=? WHERE id=?",
+                           (float(body[key]), svc["id"]))
+        db.log_event("SERVICE_UPDATED", "service", svc["id"], svc["name"], actor="human")
+        return 200, {"ok": True}
+
+    m = re.fullmatch(r"/api/contract/(\d+)/(send|sign)", path)
+    if m:
+        fn = billing.contract_send if m.group(2) == "send" else billing.contract_sign
+        return 200, fn(int(m.group(1)))
+
+    m = re.fullmatch(r"/api/invoice/(\d+)/(approve|sent|expect|paid)", path)
+    if m:
+        iid, action = int(m.group(1)), m.group(2)
+        if action == "approve":
+            return 200, billing.invoice_approve(iid)
+        if action == "sent":
+            return 200, billing.invoice_send(iid)
+        if action == "expect":
+            return 200, billing.invoice_expect_payment(iid)
+        return 200, billing.record_payment(
+            iid, amount=float(body["amount"]) if body.get("amount") else None,
+            method=body.get("method", ""))
+
+    if path == "/api/invoice/final":
+        return 200, billing.create_invoice(int(body.get("quotation_id", 0) or 0), kind="FINAL")
+
+    m = re.fullmatch(r"/api/project/(\d+)/(active|done|hold)", path)
+    if m:
+        status = {"active": "ACTIVE", "done": "DONE", "hold": "ON_HOLD"}[m.group(2)]
+        return 200, billing.set_project_status(
+            int(m.group(1)), status, force=bool(body.get("force")), actor="human")
+
+    m = re.fullmatch(r"/api/onboarding-item/(\d+)/(complete|na|reopen)", path)
+    if m:
+        from . import onboarding
+        fn = {"complete": onboarding.complete, "na": onboarding.mark_na,
+              "reopen": onboarding.reopen}[m.group(2)]
+        return 200, fn(int(m.group(1)), note=body.get("note", ""), actor="human")
+
+    m = re.fullmatch(r"/api/project/(\d+)/packet", path)
+    if m:
+        from . import onboarding
+        path_out = onboarding.write_packet(int(m.group(1)))
+        return (200, {"ok": True, "path": path_out}) if path_out \
+            else (404, {"ok": False, "error": "project not found"})
+
+    if path == "/api/care-plan/offer":
+        from . import retention
+        return 200, retention.offer(int(body.get("project_id", 0) or 0),
+                                    tier=body.get("tier", "light"),
+                                    monthly_price=body.get("monthly_price"), actor="human")
+
+    m = re.fullmatch(r"/api/care-plan/(\d+)/(activate|pause|cancel|review)", path)
+    if m:
+        from . import retention
+        if m.group(2) == "review":
+            return 200, retention.complete_review(int(m.group(1)),
+                                                  note=body.get("note", ""), actor="human")
+        fn = {"activate": retention.activate, "pause": retention.pause,
+              "cancel": retention.cancel}[m.group(2)]
+        return 200, fn(int(m.group(1)), actor="human")
+
+    if path == "/api/suppress-domain":
+        return 200, safety.stop_domain(body.get("domain", ""), source="dashboard", actor="human")
+
+    if path == "/api/mailbox-config":
+        email = body.get("email", "").strip().lower()
+        if not email:
+            return 400, {"ok": False, "error": "email required"}
+        db.execute(
+            """INSERT INTO mailboxes(email, backend, daily_cap, enabled, provider, created_at)
+               VALUES (?,?,?,?,?,?)
+               ON CONFLICT(email) DO UPDATE SET backend=excluded.backend,
+               daily_cap=excluded.daily_cap, provider=excluded.provider""",
+            (email, body.get("backend", "outbox"), int(body.get("daily_cap", 20) or 20),
+             1 if body.get("enabled", "1") in ("1", 1, True) else 0,
+             body.get("provider", "gmail"), db.now()))
+        db.log_event("MAILBOX_CONFIGURED", "mailbox", email,
+                     f"backend={body.get('backend', 'outbox')}", actor="human")
+        return 200, {"ok": True}
+
     return 404, {"error": f"unknown endpoint {path}"}
 
 
@@ -272,11 +463,17 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript",
 class Handler(BaseHTTPRequestHandler):
     server_version = "SalesOS/0.1"
 
+    def _send_common_headers(self) -> None:
+        # Local dashboard: never let the browser serve stale HTML/CSS/JS/API JSON.
+        self.send_header("Cache-Control", "no-cache, must-revalidate")
+        self.send_header("Pragma", "no-cache")
+
     def _json(self, code: int, payload) -> None:
         raw = json.dumps(payload, default=str).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        self._send_common_headers()
         self.end_headers()
         self.wfile.write(raw)
 
@@ -293,6 +490,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", CONTENT_TYPES.get(resolved.suffix, "application/octet-stream"))
         self.send_header("Content-Length", str(len(raw)))
+        self._send_common_headers()
         self.end_headers()
         self.wfile.write(raw)
 
@@ -305,6 +503,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(code, payload)
             elif path.startswith("/reports/"):
                 self._file(REPORTS_DIR / path[len("/reports/"):], allow_outside=True)
+            elif path.startswith("/docs/"):
+                self._file(db.DATA_DIR / "docs" / path[len("/docs/"):], allow_outside=True)
             elif re.fullmatch(r"/lead-report/\d+", path):
                 lead_id = int(path.rsplit("/", 1)[1])
                 lead = db.get_lead(lead_id)
@@ -337,6 +537,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def run(host: str = "0.0.0.0", port: int | None = None) -> None:
     db.init_db()
+    pricing.seed_catalog()  # idempotent — keeps the service catalog present
     port = port or int(os.environ.get("PORT", "8000"))
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer((host, port), Handler)

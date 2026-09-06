@@ -1,4 +1,4 @@
-# email-automation-trio SONU-MANU-SEEBA
+# email-automation-trio
 
 **A personal Agency OS for a one-person web/design agency** — client-acquisition
 module first, built so automation *assists* a human instead of impersonating one.
@@ -11,8 +11,14 @@ The **trio** is the three engines:
 | **Auditor** | Fetches each prospect's website, extracts *grounded evidence* (load time, meta tags, viewport, CTA, pixel, analytics), overlays **real Lighthouse scores via PageSpeed Insights** when reachable (`PAGESPEED_API_KEY` env — free, optional; keyless also works at low volume), scores 5 areas, generates a **1-page mini-audit report** — the reason your email deserves attention |
 | **Outreach** | Turns evidence into drafts (template / OpenAI / prompt-handoff), runs a **human approval queue**, sends only through the **safety engine**, schedules follow-ups, and stops instantly on any reply |
 
-Around them: an **SQLite lead database** (the system's memory) and a
-**safety engine** (its conscience).
+Around them: an **SQLite lead database** (the system's memory), a
+**safety engine** (its conscience), and a **Sales Engine** (quotation →
+contract → invoice → payment → project, human approval at every step).
+
+The sender side follows the plan's architecture: the Sales Engine says
+`SEND MESSAGE #8291` and never touches Gmail — **Outbox / SMTP /
+Playwright-Gmail are interchangeable `SenderBackend` implementations**,
+and mailboxes are used only when explicitly enabled.
 
 > Design principle: **quality > quantity**. 50 well-researched prospects beat
 > 500 generic blasts — and won't burn your domain.
@@ -70,6 +76,118 @@ fails; the checklist is a prerequisite, not a suggestion.
 
 A ready-to-fill prospect sheet lives at `examples/leads-template.csv`.
 
+## Sales engine (Phase 4–4.7 of the implementation plan)
+
+```bash
+python -m salesos.cli services list                 # catalog (prices are data — edit freely)
+# Quote with a structured scope instead of free text:
+python -m salesos.cli quote new --lead jane@theshop.com --service "Shopify Development" \
+    --pages 3 --sections 10 --integrations 1 --integration-names "Klaviyo" --urgent --add-ons 100
+python -m salesos.cli quote preview --service "Shopify Development" \
+    --answers '{"pages":3,"sections":10,"integrations":1,"urgent":true}' --add-ons 100
+python -m salesos.cli quote submit 1
+python -m salesos.cli quote approve 1 --price 900   # inside min/max guardrails or rejected
+python -m salesos.cli quote sent 1 && python -m salesos.cli quote accept 1
+python -m salesos.cli contract sign 1               # → deposit invoice auto-drafted
+python -m salesos.cli invoice approve 1 && python -m salesos.cli invoice sent 1
+python -m salesos.cli invoice paid 1 --method "bank transfer"   # → project auto-created
+python -m salesos.cli deals                         # open pipeline overview
+```
+
+**Suggested Price = base × scope × complexity × urgency + add-ons**, clamped
+to the service's min/max guardrails with the clamp flagged. Complexity
+(LOW/MEDIUM/HIGH) is computed from structured scope answers with auditable
+point reasons. Pricing lives in `services` + `pricing_rules` tables — change
+numbers without changing code.
+
+**The acceptance state machine** (single source of truth on the quotation):
+
+```
+QUOTATION_DRAFT → PENDING_APPROVAL → SENT → VIEWED → ACCEPTED →
+CONTRACT_PENDING → CONTRACT_SIGNED → INVOICE_PENDING → INVOICE_SENT →
+PAYMENT_PENDING → PAID → PROJECT_READY     (+ NEGOTIATION / DECLINED / EXPIRED / CANCELLED)
+```
+
+Acceptance auto-drafts the contract → signature auto-drafts the 50% deposit
+invoice → payment marks the invoice PAID, auto-creates the project and
+promotes the lead to CLIENT. A FINAL invoice for the remaining 50% is one
+command away (`invoice final <quotation-id>`). Documents are printable
+light HTML+Markdown in `data/docs/` (viewable from the dashboard).
+**Contract/invoice templates are starting points — get legal review for
+your jurisdictions; they are not legal advice.**
+
+### Client onboarding (Phase 5)
+
+The moment a project is created it gets a 5-step kickoff checklist and a
+client packet (`data/docs/onboarding-PRJ-n.md` — questionnaire, access and
+asset checklists, scope sign-off). **Work cannot be started — READY →
+ACTIVE — until every required item is DONE or NA**; a human can force-start,
+which is logged as `ONBOARDING_OVERRIDE`. Nothing auto-completes.
+
+```bash
+python -m salesos.cli project list                  # includes onboarding progress
+python -m salesos.cli onboarding list 1             # the checklist
+python -m salesos.cli onboarding done --note "call held"  2
+python -m salesos.cli onboarding packet 1           # regenerate the client packet
+python -m salesos.cli project start 1               # gated — refuses until complete
+```
+
+Items are tickable from the dashboard project cards too.
+
+### Retention — care plans (Phase 6)
+
+A finished project logs a `CARE_PLAN_SUGGESTED` event; a **human** decides
+whether to offer one. Tiers live in `settings.care_plan_tiers` (Care Light
+$150 / Pro $400 / Full $800 monthly — edit freely, prices are data). The
+offer renders a printable doc; activation is manual; every ACTIVE plan gets
+a **monthly review cadence** — due reviews surface as a Command Center card,
+and MRR (sum of ACTIVE plans) is a stat card.
+
+```bash
+python -m salesos.cli careplan offer 1 --tier pro            # DRAFT + doc
+python -m salesos.cli careplan activate 1                    # human decision
+python -m salesos.cli careplan review 1 --note "check-in ok" # rolls 30 days
+python -m salesos.cli careplan due                           # reviews overdue
+```
+
+## Sender backends & mailboxes (Phase 7 architecture)
+
+```bash
+python -m salesos.cli mailbox add sales@myagency.com --backend playwright_draft --cap 15
+python -m salesos.cli mailbox login sales@myagency.com   # one-time visible login; profile persists
+python -m salesos.cli mailbox list
+```
+
+`outbox` (default) writes `.eml` files — you press send. `smtp` uses env vars.
+`playwright_draft` composes in Gmail via a persistent per-mailbox Chrome
+profile and **can only save drafts**; `playwright_send` sends (Ctrl+Enter)
+from the approved, safety-gated queue only. A mailbox is used solely when
+`enabled=1 AND status=ACTIVE` — the system never picks one implicitly.
+Requires `pip install playwright && playwright install chromium`; everything
+degrades gracefully without it.
+
+### Retries — failures don't die, they back off
+
+A failed send (mailbox error, backend hiccup) automatically enqueues a retry
+job: **15 min → 1 h → 4 h** between attempts, max **3** attempts
+(`settings.max_retry_attempts`). Every attempt re-checks the *entire* safety
+gate first:
+
+- transient block (global pause, caps) → **rescheduled**, attempt not burned
+- permanent block (suppression, reply, DO_NOT_CONTACT) → job **DEAD** immediately
+- success → same `_mark_sent()` path as a live send (FAILED → SENT)
+- attempts exhausted → message stays **FAILED** + `RETRY_EXHAUSTED` event
+
+One live job per message (deduped enqueue); and a FAILED message blocks
+duplicate drafting — retry it or cancel it, never clone it.
+
+```bash
+python -m salesos.cli retry list        # the queue with attempts/errors
+python -m salesos.cli retry process     # sweep due jobs (cron-friendly)
+```
+
+The Command Center stats show retries due/pending/dead.
+
 ## The pipeline (what the design discussion specified)
 
 ```
@@ -106,7 +224,7 @@ A ready-to-fill prospect sheet lives at `examples/leads-template.csv`.
 1. **Global PAUSE ALL** — header button / `pause-all`; the send gate hard-rejects everything
 2. **Per-campaign pause/stop** — dashboard Campaigns tab
 3. **Per-mailbox pause + daily cap**
-4. **Per-contact STOP** — `stop-contact` → global suppression list, forever
+4. **Per-contact STOP** — `stop-contact` → global suppression list, forever; and company-wide `stop-domain` ("don't contact our company again") blocks every person at that domain, past and future
 5. **Daily send caps** — global *and* per-campaign, checked at send time
 6. **Duplicate prevention** — DB-level partial unique index: one live message of each kind per lead per campaign, plus can-draft/can-send checks
 7. **Reply detection** — `replies mark` (manual) or `replies scan` (IMAP): flips lead to `REPLIED` and **auto-cancels all pending drafts**
@@ -155,7 +273,7 @@ data/                 (git-ignored)
 ## Testing
 
 ```bash
-python scripts/selftest.py    # 29 end-to-end checks against a scratch DB
+python scripts/selftest.py    # 128 end-to-end checks against a scratch DB
 ```
 
 ## Compliance note
@@ -166,12 +284,27 @@ relevance basis, instant opt-out, permanent suppression) but **you** are
 responsible for the rules that apply to you and your recipients. Keep volume
 modest, lists clean, and get proper legal advice before scaling.
 
-## Roadmap (per the design discussion)
+## Roadmap — reconciliation against the implementation plan
 
-- [x] Phase 1 — Lead → Research → Draft → human approval → outbox
-- [x] Phase 2 — Mini-audit + 1-page report
-- [x] Phase 3 — Follow-up scheduler with reply/opt-out cancellation
-- [ ] Phase 4 — Quotations (price rules + human approval), contracts, invoices
-- [ ] Phase 5 — Client onboarding + project tracking
-- [ ] Phase 6 — Retention (maintenance retainers)
-- [ ] Phase 7 — Playwright browser senders/researchers (opt-in, per-mailbox)
+| Sprint (plan) | Status |
+|---|---|
+| 1. Pricing engine (catalog, scope, complexity, rules, guardrails) | ✅ done |
+| 2. Quotation engine (template, numbers, documents, approval) | ✅ done |
+| 3. Contract + invoice + payment tracking | ✅ done |
+| 4. Sender architecture (`SenderBackend` interface) | ✅ done |
+| 5. Playwright Gmail — **draft mode** | ✅ done |
+| 6. Playwright human-approved sending | ✅ structure in place — test with a real mailbox (`mailbox login`) |
+| 7. Sender safety hardening (screenshots, retries, failure logs) | ✅ done |
+| 8. Controlled automation | ⬜ after real-world validation of 5–7 |
+| 5 (client phases). Client onboarding checklist + project gate | ✅ done |
+| 6 (client phases). Retention / care plans | ✅ done |
+
+Also done per the plan: reply detection with sequence auto-cancel,
+contact **and** domain suppression, per-mailbox opt-in, daily caps, kill
+switch, full activity log. Phase 4.5 state machine, Phase 4.6 contract,
+Phase 4.7 invoice implemented and end-to-end tested (128 selftest checks).
+
+Earlier phases: 1 (prospecting→outreach), 2 (mini-audit + report),
+3 (follow-ups) ✅ — see history. Only remaining: **controlled automation
+(Sprint 8)** — gated on real-world validation of the sender sprints
+exactly as the plan requires; all 15 other sprints/phases are complete.

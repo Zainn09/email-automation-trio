@@ -1,188 +1,296 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TRIO OS — Command Center</title>
-<script>
-/* default = dark; a stored choice overrides before first paint (no flash) */
-try {
-  var t = localStorage.getItem("trio-theme");
-  if (t) document.documentElement.dataset.theme = t;
-} catch (e) {}
-</script>
-<link rel="stylesheet" href="style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TRIO OS — Command Center</title>
+  <script>
+    /* default = dark; a stored choice overrides before first paint (no flash) */
+    try {
+      var t = localStorage.getItem("trio-theme");
+      if (t) document.documentElement.dataset.theme = t;
+    } catch (e) { }
+  </script>
+  <link rel="stylesheet" href="style.css?v=2.1">
 </head>
+
 <body>
-<header>
-  <div class="brand">
-    <span class="logo">◮</span>
-    <div class="brand-text">
-      <h1>TRIO OS</h1>
-      <p class="brand-names">Sonu · Manu · Seeba</p>
-      <p class="tagline">prospector · auditor · outreach</p>
-    </div>
-  </div>
-  <div class="header-actions">
-    <span id="sent-today" class="pill"></span>
-    <button id="theme-toggle" title="Toggle light / dark mode">☀️</button>
-    <button id="kill" class="kill" title="Global kill switch — instantly blocks every send">⛔ PAUSE ALL</button>
-  </div>
-</header>
-
-<nav>
-  <button data-tab="command" class="active">Command</button>
-  <button data-tab="leads">Leads</button>
-  <button data-tab="queue">Queue <span id="queue-count" class="badge"></span></button>
-  <button data-tab="campaigns">Campaigns</button>
-  <button data-tab="safety">Safety</button>
-  <button data-tab="settings">Settings</button>
-</nav>
-
-<main>
-
-<!-- ═══════════ COMMAND ═══════════ -->
-<section id="tab-command" class="tab active">
-  <div id="paused-banner" class="banner hidden">⛔ GLOBAL PAUSE IS ACTIVE — the safety engine will reject every send. Resume from the top-right button.</div>
-  <div class="cards" id="stat-cards"></div>
-
-  <div class="grid-2">
-    <div class="panel">
-      <h2>Quick actions</h2>
-      <div class="actions">
-        <button onclick="seedDemo()" class="ghost">✨ Load demo data</button>
-        <button onclick="draftFollowups()" class="ghost">↻ Draft due follow-ups</button>
-        <button onclick="sendApproved()" class="primary">🚀 Send approved (writes .eml outbox)</button>
-        <button onclick="scanReplies()" class="ghost">📥 Scan inbox for replies (IMAP)</button>
+  <header>
+    <div class="brand">
+      <span class="logo">◮</span>
+      <div class="brand-text">
+        <h1>TRIO OS</h1>
+        <p class="brand-names">Sonu · Manu · Seeba</p>
+        <p class="tagline">prospector · auditor · outreach</p>
       </div>
-      <h2 style="margin-top:22px">Add a prospect</h2>
-      <form id="add-lead-form" class="form-grid">
-        <input name="email" placeholder="email *" required>
-        <input name="contact_name" placeholder="contact name">
-        <input name="company" placeholder="company">
-        <input name="website" placeholder="website (domain)">
-        <input name="industry" placeholder="industry">
-        <input name="country" placeholder="country">
-        <button class="primary">+ Add lead</button>
-      </form>
-      <h2 style="margin-top:22px">Bulk import (paste CSV)</h2>
-      <textarea id="csv-box" rows="4" placeholder="email,name,company,website&#10;owner@shop.com,Jane,The Shop,theshop.com"></textarea>
-      <button class="ghost" onclick="importCsv()">Import CSV</button>
-      <span id="import-result" class="muted"></span>
     </div>
-
-    <div class="panel">
-      <h2>Activity log</h2>
-      <div id="events" class="events"></div>
+    <div class="header-actions">
+      <span id="sent-today" class="pill"></span>
+      <button id="theme-toggle" title="Toggle light / dark mode">☀️</button>
+      <button id="kill" class="kill" title="Global kill switch — instantly blocks every send">⛔ PAUSE ALL</button>
     </div>
-  </div>
-</section>
+  </header>
 
-<!-- ═══════════ LEADS ═══════════ -->
-<section id="tab-leads" class="tab">
-  <div class="toolbar">
-    <input id="lead-search" placeholder="search email / company / website…" oninput="loadLeads()">
-    <select id="lead-status" onchange="loadLeads()">
-      <option value="">all statuses</option>
-      <option>PROSPECT</option><option>CONTACTED</option><option>REPLIED</option>
-      <option>CALL_BOOKED</option><option>NEGOTIATING</option><option>CLIENT</option>
-      <option>COMPLETED</option><option>LOST</option><option>DO_NOT_CONTACT</option>
-    </select>
-  </div>
-  <div class="table-wrap"><table id="leads-table">
-    <thead><tr>
-      <th>Score</th><th>Lead</th><th>Website</th><th>Status</th><th>Opportunity</th>
-      <th>Audit</th><th>Campaign</th><th>FU</th><th></th>
-    </tr></thead>
-    <tbody></tbody>
-  </table></div>
-  <div id="lead-detail" class="drawer hidden"></div>
-</section>
+  <nav>
+    <button data-tab="command" class="active">Command</button>
+    <button data-tab="leads">Leads</button>
+    <button data-tab="queue">Queue <span id="queue-count" class="badge"></span></button>
+    <button data-tab="campaigns">Campaigns</button>
+    <button data-tab="sales">Sales <span id="sales-count" class="badge"></span></button>
+    <button data-tab="safety">Safety</button>
+    <button data-tab="settings">Settings</button>
+  </nav>
 
-<!-- ═══════════ QUEUE ═══════════ -->
-<section id="tab-queue" class="tab">
-  <div class="toolbar">
-    <select id="queue-status" onchange="loadQueue()">
-      <option value="DRAFT">Drafts (awaiting your review)</option>
-      <option value="APPROVED">Approved (ready to send)</option>
-      <option value="SENT">Sent</option>
-      <option value="CANCELED">Canceled</option>
-      <option value="FAILED">Failed</option>
-    </select>
-    <div class="toolbar-right">
-      <select id="draft-campaign"></select>
-      <input id="draft-limit" type="number" value="5" min="1" max="50" title="how many drafts">
-      <button class="ghost" onclick="createDrafts()">✍️ Draft outreach</button>
-    </div>
-  </div>
-  <p class="muted" style="margin:0 0 12px">Nothing is ever sent automatically. Review each draft, edit if needed, approve, then send from the Command tab.</p>
-  <div id="queue-list" class="queue"></div>
-</section>
+  <main>
 
-<!-- ═══════════ CAMPAIGNS ═══════════ -->
-<section id="tab-campaigns" class="tab">
-  <div class="panel" style="max-width:520px">
-    <h2>New campaign</h2>
-    <form id="campaign-form" class="form-grid">
-      <input name="name" placeholder="campaign name *" required>
-      <input name="daily_cap" type="number" value="15" min="1" title="daily cap">
-      <input name="description" placeholder="description" style="grid-column:1/-1">
-      <button class="primary">Create</button>
-    </form>
-  </div>
-  <div id="campaigns-list" class="panels"></div>
-</section>
+    <!-- ═══════════ COMMAND ═══════════ -->
+    <section id="tab-command" class="tab active">
+      <div id="paused-banner" class="banner hidden">⛔ GLOBAL PAUSE IS ACTIVE — the safety engine will reject every send.
+        Resume from the top-right button.</div>
+      <div class="cards" id="stat-cards"></div>
 
-<!-- ═══════════ SAFETY ═══════════ -->
-<section id="tab-safety" class="tab">
-  <div class="grid-2">
-    <div class="panel">
-      <h2>🚫 Global suppression list <span class="muted">— never contact again</span></h2>
-      <form id="suppress-form" class="form-grid">
-        <input name="email" placeholder="email to suppress *" required>
-        <input name="reason" placeholder="reason (opt-out, complaint…)" value="opt-out">
-        <button class="danger">Suppress forever</button>
-      </form>
-      <div id="suppression-list"></div>
-    </div>
-    <div class="panel">
-      <h2>✉️ Mailboxes</h2>
-      <form id="mailbox-form" class="form-grid">
-        <input name="email" placeholder="mailbox address *" required>
-        <input name="daily_cap" type="number" value="20" min="1">
-        <button class="ghost">Add / update</button>
-      </form>
-      <div id="mailboxes-list"></div>
-      <h2 style="margin-top:20px">📬 Mark a reply</h2>
-      <p class="muted">When someone answers, stop their automation instantly:</p>
-      <form id="reply-form" class="form-grid">
-        <input name="email" placeholder="they replied from… *" required>
-        <button class="ghost">Mark replied → stop sequence</button>
-      </form>
-      <h2 style="margin-top:20px">↩️ Mark a bounce</h2>
-      <p class="muted">A dead address goes to suppression — never mail it twice:</p>
-      <form id="bounce-form" class="form-grid">
-        <input name="email" placeholder="bounced address… *" required>
-        <input name="note" placeholder="mailer-daemon error (optional)">
-        <button class="ghost">Mark bounced → suppress</button>
-      </form>
-    </div>
-  </div>
-</section>
+      <div class="grid-2">
+        <div class="panel">
+          <h2>Quick actions</h2>
+          <div class="actions">
+            <button onclick="seedDemo()" class="ghost">✨ Load demo data</button>
+            <button onclick="draftFollowups()" class="ghost">↻ Draft due follow-ups</button>
+            <button onclick="sendApproved()" class="primary">🚀 Send approved (writes .eml outbox)</button>
+            <button onclick="scanReplies()" class="ghost">📥 Scan inbox for replies (IMAP)</button>
+          </div>
+          <h2 style="margin-top:22px">Add a prospect</h2>
+          <form id="add-lead-form" class="form-grid">
+            <input name="email" placeholder="email *" required>
+            <input name="contact_name" placeholder="contact name">
+            <input name="company" placeholder="company">
+            <input name="website" placeholder="website (domain)">
+            <input name="industry" placeholder="industry">
+            <input name="country" placeholder="country">
+            <button class="primary">+ Add lead</button>
+          </form>
+          <h2 style="margin-top:22px">Bulk import (paste CSV)</h2>
+          <textarea id="csv-box" rows="4"
+            placeholder="email,name,company,website&#10;owner@shop.com,Jane,The Shop,theshop.com"></textarea>
+          <button class="ghost" onclick="importCsv()">Import CSV</button>
+          <span id="import-result" class="muted"></span>
+        </div>
 
-<!-- ═══════════ SETTINGS ═══════════ -->
-<section id="tab-settings" class="tab">
-  <div class="panel" style="max-width:620px">
-    <h2>Identity & system</h2>
-    <form id="settings-form" class="settings-grid"></form>
-    <button class="primary" onclick="saveSettings()">Save settings</button>
-    <span id="settings-saved" class="muted"></span>
-  </div>
-</section>
+        <div class="panel">
+          <h2>Activity log</h2>
+          <div id="events" class="events"></div>
+        </div>
+      </div>
+    </section>
 
-</main>
+    <!-- ═══════════ LEADS ═══════════ -->
+    <section id="tab-leads" class="tab">
+      <div class="toolbar">
+        <input id="lead-search" placeholder="search email / company / website…" oninput="loadLeads()">
+        <select id="lead-status" onchange="loadLeads()">
+          <option value="">all statuses</option>
+          <option>PROSPECT</option>
+          <option>CONTACTED</option>
+          <option>REPLIED</option>
+          <option>CALL_BOOKED</option>
+          <option>NEGOTIATING</option>
+          <option>CLIENT</option>
+          <option>COMPLETED</option>
+          <option>LOST</option>
+          <option>DO_NOT_CONTACT</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table id="leads-table">
+          <thead>
+            <tr>
+              <th>Score</th>
+              <th>Lead</th>
+              <th>Website</th>
+              <th>Status</th>
+              <th>Opportunity</th>
+              <th>Audit</th>
+              <th>Campaign</th>
+              <th>FU</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="lead-detail" class="drawer hidden"></div>
+    </section>
 
-<div id="toast" class="toast hidden"></div>
-<script src="app.js"></script>
+    <!-- ═══════════ QUEUE ═══════════ -->
+    <section id="tab-queue" class="tab">
+      <div class="toolbar">
+        <select id="queue-status" onchange="loadQueue()">
+          <option value="DRAFT">Drafts (awaiting your review)</option>
+          <option value="APPROVED">Approved (ready to send)</option>
+          <option value="SENT">Sent</option>
+          <option value="CANCELED">Canceled</option>
+          <option value="FAILED">Failed</option>
+        </select>
+        <div class="toolbar-right">
+          <select id="draft-campaign"></select>
+          <input id="draft-limit" type="number" value="5" min="1" max="50" title="how many drafts">
+          <button class="ghost" onclick="createDrafts()">✍️ Draft outreach</button>
+        </div>
+      </div>
+      <p class="muted" style="margin:0 0 12px">Nothing is ever sent automatically. Review each draft, edit if needed,
+        approve, then send from the Command tab.</p>
+      <div id="queue-list" class="queue"></div>
+    </section>
+
+    <!-- ═══════════ CAMPAIGNS ═══════════ -->
+    <section id="tab-campaigns" class="tab">
+      <div class="panel" style="max-width:520px">
+        <h2>New campaign</h2>
+        <form id="campaign-form" class="form-grid">
+          <input name="name" placeholder="campaign name *" required>
+          <input name="daily_cap" type="number" value="15" min="1" title="daily cap">
+          <input name="description" placeholder="description" style="grid-column:1/-1">
+          <button class="primary">Create</button>
+        </form>
+      </div>
+      <div id="campaigns-list" class="panels"></div>
+    </section>
+
+    <!-- ═══════════ SALES ═══════════ -->
+    <section id="tab-sales" class="tab">
+      <div class="cards" id="pipeline-cards"></div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <h2>💰 New quotation</h2>
+          <form id="quote-form" class="form-grid">
+            <select name="lead_id" id="quote-lead" required></select>
+            <select name="service" id="quote-service" required></select>
+            <input name="pages" type="number" value="1" min="0" title="pages">
+            <input name="sections" type="number" value="6" min="0" title="sections">
+            <input name="custom_functionality" type="number" value="0" min="0" title="custom functionality count">
+            <input name="custom_functionality_list" placeholder="custom features (a|b|c)" title="pipe separated">
+            <input name="integrations" type="number" value="0" min="0" title="integrations count">
+            <input name="integration_names" placeholder="integrations (Klaviyo|Yotpo)" title="pipe separated">
+            <input name="add_ons" type="number" value="0" min="0" step="10" title="flat add-ons $">
+            <input name="revision_rounds" type="number" value="2" min="0" title="revision rounds">
+            <div class="checks" style="grid-column:1/-1">
+              <label><input type="checkbox" name="animations"> animations</label>
+              <label><input type="checkbox" name="custom_theme"> custom theme</label>
+              <label><input type="checkbox" name="shopify_plus"> Shopify Plus</label>
+              <label><input type="checkbox" name="migration"> migration</label>
+              <label><input type="checkbox" name="urgent"> rush</label>
+            </div>
+            <button type="button" class="ghost" onclick="previewPrice()">🧮 Preview price</button>
+            <button class="primary">+ Create draft quotation</button>
+          </form>
+          <div id="price-preview"></div>
+        </div>
+
+        <div class="panel">
+          <h2>📋 Quotations <span class="muted">— every state from draft to paid</span></h2>
+          <div id="quotes-list" class="sales-list"></div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:18px">
+        <div class="panel">
+          <h2>📜 Contracts</h2>
+          <div id="contracts-list" class="sales-list"></div>
+          <h2 style="margin-top:18px">📦 Projects <span class="muted">— auto-created when deposit lands</span></h2>
+          <div id="projects-list" class="sales-list"></div>
+        </div>
+        <div class="panel">
+          <h2>🧾 Invoices</h2>
+          <div id="invoices-list" class="sales-list"></div>
+          <h2 style="margin-top:18px">💚 Care plans <span class="muted">— retention, reviewed monthly</span></h2>
+          <div id="careplans-list" class="sales-list"></div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:18px">
+        <h2>🏷️ Service catalog <span class="muted">— prices are data, edit them anytime</span></h2>
+        <div class="table-wrap">
+          <table id="services-table">
+            <thead>
+              <tr>
+                <th>Service</th>
+                <th>Base</th>
+                <th>Min</th>
+                <th>Max</th>
+                <th>Unit</th>
+                <th>Est. hrs</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════ SAFETY ═══════════ -->
+    <section id="tab-safety" class="tab">
+      <div class="grid-2">
+        <div class="panel">
+          <h2>🚫 Global suppression list <span class="muted">— never contact again</span></h2>
+          <form id="suppress-form" class="form-grid">
+            <input name="email" placeholder="email to suppress *" required>
+            <input name="reason" placeholder="reason (opt-out, complaint…)" value="opt-out">
+            <button class="danger">Suppress forever</button>
+          </form>
+          <form id="suppress-domain-form" class="form-grid" style="margin-top:6px">
+            <input name="domain" placeholder="entire company domain (acme.com)" required style="grid-column:1/-1">
+            <button class="danger">🏢 Suppress whole company</button>
+          </form>
+          <div id="suppression-list"></div>
+          <div id="domain-suppression-list" style="margin-top:10px"></div>
+        </div>
+        <div class="panel">
+          <h2>✉️ Mailboxes <span class="muted">— explicit opt-in per backend</span></h2>
+          <form id="mailbox-form" class="form-grid">
+            <input name="email" placeholder="mailbox address *" required>
+            <input name="daily_cap" type="number" value="20" min="1">
+            <select name="backend" style="grid-column:1/-1">
+              <option value="outbox">outbox (.eml — you press send)</option>
+              <option value="smtp">smtp (env-configured account)</option>
+              <option value="playwright_draft">playwright → Gmail DRAFT only</option>
+              <option value="playwright_send">playwright → Gmail send (approved queue)</option>
+            </select>
+            <button class="ghost">Add / update</button>
+          </form>
+          <div id="mailboxes-list"></div>
+          <h2 style="margin-top:20px">📬 Mark a reply</h2>
+          <p class="muted">When someone answers, stop their automation instantly:</p>
+          <form id="reply-form" class="form-grid">
+            <input name="email" placeholder="they replied from… *" required>
+            <button class="ghost">Mark replied → stop sequence</button>
+          </form>
+          <h2 style="margin-top:20px">↩️ Mark a bounce</h2>
+          <p class="muted">A dead address goes to suppression — never mail it twice:</p>
+          <form id="bounce-form" class="form-grid">
+            <input name="email" placeholder="bounced address… *" required>
+            <input name="note" placeholder="mailer-daemon error (optional)">
+            <button class="ghost">Mark bounced → suppress</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══════════ SETTINGS ═══════════ -->
+    <section id="tab-settings" class="tab">
+      <div class="panel" style="max-width:620px">
+        <h2>Identity & system</h2>
+        <form id="settings-form" class="settings-grid"></form>
+        <button class="primary" onclick="saveSettings()">Save settings</button>
+        <span id="settings-saved" class="muted"></span>
+      </div>
+    </section>
+
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js?v=2.1"></script>
 </body>
+
 </html>
