@@ -194,6 +194,49 @@ def cmd_retry(a):
     _print(retries.process_due(limit=a.limit, actor="cli"))
 
 
+def cmd_automation(a):
+    from . import automation
+    db.init_db()
+    if a.action == "status":
+        return _print(automation.status())
+    if a.action == "enable":
+        return _print(automation.enable(actor="cli"))
+    if a.action == "disable":
+        return _print(automation.disable(actor="cli"))
+    if a.action == "tick":
+        r = automation.tick(actor="cli")
+        if not r.get("ok"):
+            print("REFUSED — gates closed:", file=sys.stderr)
+            for b in r.get("blocked_by", []):
+                print(f"  · {b}", file=sys.stderr)
+        return _print(r)
+    if a.action == "watch":
+        import time as _time
+        print("controlled autopilot — Ctrl+C stops. Every tick re-checks "
+              "all gates; the pause-all kill switch wins instantly.")
+        deadline = _time.time() + a.max_hours * 3600
+        n = 0
+        try:
+            while _time.time() < deadline:
+                r = automation.tick(actor="cli-watch")
+                n += 1
+                print(f"[{_time.strftime('%H:%M:%S')}] tick {n}: "
+                      f"sent {r.get('sent', 0)} · blocked {r.get('blocked', 0)} "
+                      f"· failed {r.get('failed', 0)}"
+                      + (f" · DISARMED: {r['disarm_reason']}" if r.get("disarmed") else "")
+                      + ("" if r.get("ok", True) else f" · REFUSED: {r.get('blocked_by')}"))
+                if r.get("disarmed"):
+                    print("circuit breaker tripped — automation is OFF. "
+                          "Investigate, then 'automation enable'.")
+                    return _print(r)
+                if _time.time() + a.interval > deadline:
+                    break
+                _time.sleep(a.interval)
+        except KeyboardInterrupt:
+            print("\nstopped by human — automation state is unchanged "
+                  "(see 'automation status').")
+
+
 def cmd_mailbox(a):
     db.init_db()
     if a.action == "list":
@@ -566,6 +609,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["list", "process"])
     s.add_argument("--limit", type=int, default=10)
     s.set_defaults(fn=cmd_retry)
+
+    s = sub.add_parser("automation", help="controlled autopilot (Sprint 8)")
+    s.add_argument("action", choices=["status", "enable", "disable", "tick", "watch"])
+    s.add_argument("--interval", type=float, default=300,
+                   help="seconds between watch ticks (default 300)")
+    s.add_argument("--max-hours", type=float, default=8,
+                   help="watch stops after this many hours (default 8)")
+    s.set_defaults(fn=cmd_automation)
 
     sub.add_parser("pause-all", help="GLOBAL kill switch").set_defaults(fn=cmd_pause_all)
     sub.add_parser("resume-all").set_defaults(fn=cmd_resume_all)
