@@ -438,6 +438,134 @@ check("reset re-locks the gate", validation.invalidate(actor="test")["ok"]
 
 senders.get = _real_get
 
+print("── controlled automation (Sprint 8) ──")
+from salesos import automation  # noqa: E402
+
+# fresh, deterministic sender: patch senders.get again (send_pending resolves
+# the backend through it at run time). The REAL browser path is covered by
+# scripts/validate_browser.py; this section proves the control logic.
+
+
+class _AutoFake:
+    name = "fake"
+
+    def __init__(self, fail_with=""):
+        self.n = 0
+        self.fail_with = fail_with
+
+    def check_login(self, mailbox=None):
+        return {"ok": True, "logged_in": True}
+
+    def send(self, msg, lead, mailbox=None):
+        self.n += 1
+        if self.fail_with:
+            return {"ok": False, "error": self.fail_with}
+        # draft=True satisfies the validation draft step; sends don't mind it
+        return {"ok": True, "draft": True, "ref": f"fake://{self.n}", "via": "fake"}
+
+
+_auto_fake = _AutoFake()
+senders.get = lambda mode=None: _auto_fake
+
+# ── the two gates ──
+r = automation.tick()
+check("tick refuses while sender unvalidated",
+      not r["ok"] and any("not validated" in b for b in r["blocked_by"]))
+check("enable refuses while sender unvalidated", not automation.enable()["ok"]
+      and not automation.is_enabled())
+check("no AUTOMATION_ENABLED event while unvalidated",
+      not db.one("SELECT 1 FROM events WHERE action='AUTOMATION_ENABLED'"))
+
+# complete the validation checklist (fake backend, as above) then arm
+validation.step_login("val@test.local", actor="test")
+validation.step_draft("val@test.local", "val@test.local", actor="test")
+validation.step_send("val@test.local", "val@test.local", actor="test")
+validation.validate_done("val@test.local", confirm_arrived=True, actor="test")
+check("sender now validated", validation.is_sender_validated())
+check("enable arms the autopilot", automation.enable()["ok"]
+      and automation.is_enabled())
+
+# ── the kill switch wins instantly ──
+safety.pause_all(actor="test")
+r = automation.tick()
+check("tick refuses while paused (kill switch)",
+      not r["ok"] and any("PAUSE" in b for b in r["blocked_by"])
+      and r.get("sent", 0) == 0)
+safety.resume_all(actor="test")
+
+# two approved messages ready to go
+_automation_leads = []
+for i, mail in enumerate(("auto1@wheel.pro", "auto2@wheel.pro")):
+    lr = prospector.add_lead(mail, f"Auto {i}", f"AutoCo {i}",
+                             f"auto{i}.wheel.pro", source="test")
+    auditor.demo_audit(lr["id"])
+    _automation_leads.append(lr["id"])
+_acid = outreach.create_campaign("Autopilot Test", daily_cap=25)
+outreach.draft_initial(_acid, limit=2)
+_auto_drafts = db.query(
+    "SELECT m.id FROM messages m JOIN leads l ON l.id=m.lead_id "
+    "WHERE l.email LIKE 'auto%@wheel.pro' AND m.status='DRAFT'")
+check("two drafts for the autopilot", len(_auto_drafts) == 2)
+for _m in _auto_drafts:
+    outreach.approve(_m["id"], actor="test")   # human approves — always
+
+# ── automation daily cap: 1 today ──
+db.set_setting("automation_daily_cap", "1")
+db.set_setting("automation_send_spacing_seconds", "0")
+r = automation.tick()
+check("tick sends exactly the automation cap", r["ok"] and r["sent"] == 1
+      and r["remaining_today"] == 0)
+check("MESSAGE_SENT logged with actor=automation",
+      bool(db.one("SELECT 1 FROM events WHERE action='MESSAGE_SENT' "
+                  "AND actor='automation'")))
+_left = db.one("SELECT COUNT(*) AS n FROM messages m JOIN leads l ON l.id=m.lead_id "
+               "WHERE l.email LIKE 'auto%@wheel.pro' AND m.status='APPROVED'")["n"]
+check("second approved message held back by the cap", _left == 1)
+r = automation.tick()
+check("capped tick is a no-op", r["ok"] and r["sent"] == 0 and r.get("capped"))
+
+db.set_setting("automation_daily_cap", "10")
+r = automation.tick()
+_left_approved = db.one("SELECT COUNT(*) AS n FROM messages m JOIN leads l ON "
+                        "l.id=m.lead_id WHERE l.email LIKE 'auto%@wheel.pro' "
+                        "AND m.status='APPROVED'")["n"]
+check("raising the cap lets the rest go", r["sent"] == 1 and _left_approved == 0)
+
+# ── human disable ──
+automation.disable(actor="test", reason="testing the off switch")
+r = automation.tick()
+check("disabled tick refuses", not r["ok"]
+      and any("not enabled" in b for b in r["blocked_by"]))
+check("AUTOMATION_DISABLED event logged",
+      bool(db.one("SELECT 1 FROM events WHERE action='AUTOMATION_DISABLED'")))
+
+# ── circuit breaker: dead Gmail session disarms the autopilot ──
+automation.enable(actor="test")
+_lr = prospector.add_lead("auto3@wheel.pro", "Auto 3", "AutoCo 3",
+                          "auto3.wheel.pro", source="test")
+auditor.demo_audit(_lr["id"])
+outreach.draft_initial(_acid, limit=1)
+_m3 = db.one("SELECT m.id FROM messages m JOIN leads l ON l.id=m.lead_id "
+             "WHERE l.email='auto3@wheel.pro' AND m.status='DRAFT'")
+outreach.approve(_m3["id"], actor="test")
+_auto_fake.fail_with = "not logged in — run 'mailbox login' first"
+r = automation.tick()
+check("login-loss failure reaches the tick", r["failed"] >= 1)
+check("circuit breaker disarms automation", not automation.is_enabled()
+      and r["disarmed"] and "login" in r["disarm_reason"])
+check("disarm is audited",
+      bool(db.one("SELECT 1 FROM events WHERE action='AUTOMATION_DISABLED' "
+                  "AND detail LIKE '%session lost%'")))
+
+# ── re-arm works after the human intervenes (mailbox login again) ──
+_auto_fake.fail_with = ""
+check("re-enable after intervention", automation.enable(actor="test")["ok"])
+r = automation.tick()
+check("re-armed tick is healthy again", r["ok"] and not r["disarmed"])
+
+automation.disable(actor="test", reason="selftest cleanup")
+senders.get = _real_get
+
 print("── server stats ──")
 from salesos.server import _stats  # noqa: E402
 
