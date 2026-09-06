@@ -263,21 +263,37 @@ def cmd_mailbox(a):
         return _print(PlaywrightGmailBackend().interactive_login(email))
     if a.action == "validate":
         from . import validation
-        if a.vstep == "status":
+        # argparse maps positionals left→right, so `mailbox validate login you@x`
+        # arrives as email="login", vstep="you@x". Disambiguate by known steps.
+        steps = {"status", "login", "draft", "send", "done", "reset"}
+        step = a.vstep if a.vstep in steps else (
+            a.email if a.email in steps else "status")
+        mbox = None
+        if a.email and a.email not in steps:
+            mbox = a.email
+        elif a.vstep and a.vstep not in steps:
+            mbox = a.vstep
+        if step == "status":
             return _print(validation.status())
-        if a.vstep == "login":
-            return _print(validation.step_login(email, actor="cli"))
-        if a.vstep == "draft":
-            if not a.to:
-                return print("--to required (an address you control)", file=sys.stderr) or sys.exit(2)
-            return _print(validation.step_draft(email, a.to, actor="cli"))
-        if a.vstep == "send":
-            if not a.to:
-                return print("--to required (an address you control)", file=sys.stderr) or sys.exit(2)
-            return _print(validation.step_send(email, a.to, actor="cli"))
-        if a.vstep == "done":
-            return _print(validation.validate_done(email, a.confirm_arrived, actor="cli"))
-        if a.vstep == "reset":
+        if step == "login":
+            if not mbox:
+                return print("email required", file=sys.stderr) or sys.exit(2)
+            return _print(validation.step_login(mbox, actor="cli"))
+        if step == "draft":
+            if not mbox or not a.to:
+                return print("email and --to required (--to = an address you control)",
+                             file=sys.stderr) or sys.exit(2)
+            return _print(validation.step_draft(mbox, a.to, actor="cli"))
+        if step == "send":
+            if not mbox or not a.to:
+                return print("email and --to required (--to = an address you control)",
+                             file=sys.stderr) or sys.exit(2)
+            return _print(validation.step_send(mbox, a.to, actor="cli"))
+        if step == "done":
+            if not mbox:
+                return print("email required", file=sys.stderr) or sys.exit(2)
+            return _print(validation.validate_done(mbox, a.confirm_arrived, actor="cli"))
+        if step == "reset":
             return _print(validation.invalidate(actor="cli"))
 
 
@@ -576,8 +592,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--backend", default="outbox",
                    choices=["outbox", "smtp", "playwright_draft", "playwright_send"])
     s.add_argument("--cap", type=int, default=20)
-    s.add_argument("vstep", nargs="?", choices=["status", "login", "draft", "send",
-                                                "done", "reset"])
+    s.add_argument("vstep", nargs="?",
+                   help="validate step: status/login/draft/send/done/reset")
     s.add_argument("--to", help="validation recipient — an address you control")
     s.add_argument("--confirm-arrived", action="store_true",
                    help="affirm the real validation send ARRIVED (required by 'validate done')")
