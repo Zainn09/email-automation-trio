@@ -387,6 +387,57 @@ check("suppression = permanent: job DEAD, never retried again",
       db.one("SELECT status FROM sender_jobs WHERE message_id=?",
              (both["id"],))["status"] == "DEAD")
 
+print("── validation gate (Sprint 8 precondition) ──")
+from salesos import senders, validation  # noqa: E402
+
+
+class _FakeBackend:
+    """Deterministic stand-in: the REAL browser path is covered by
+    scripts/validate_browser.py; this tests the gate logic only."""
+
+    name = "fake"
+
+    def __init__(self):
+        self.calls = 0
+
+    def check_login(self, mailbox=None):
+        return {"ok": True, "logged_in": True, "screenshot": "/tmp/x.png"}
+
+    def send(self, msg, lead, mailbox=None):
+        self.calls += 1
+        return {"ok": True, "draft": bool(self.calls % 2), "screenshot": "/tmp/y.png"}
+
+
+_fake = _FakeBackend()
+_real_get = senders.get
+senders.get = lambda mode=None: _fake
+
+st = validation.status()
+check("gate starts closed", st["sender_validated"] is False
+      and st["steps_remaining"] == ["login", "draft", "send"])
+check("done refused while steps missing",
+      not validation.validate_done("val@test.local")["ok"])
+check("login step recorded", validation.step_login("val@test.local", actor="test")["ok"])
+check("draft step recorded",
+      validation.step_draft("val@test.local", "val@test.local", actor="test")["ok"])
+check("done refused until send step done",
+      not validation.validate_done("val@test.local")["ok"])
+check("send step recorded",
+      validation.step_send("val@test.local", "val@test.local", actor="test")["ok"])
+check("done refused without arrival confirmation",
+      not validation.validate_done("val@test.local")["ok"])
+check("done flips sender_validated",
+      validation.validate_done("val@test.local", confirm_arrived=True,
+                               actor="test")["ok"]
+      and validation.is_sender_validated())
+check("SENDER_VALIDATED event logged",
+      bool(db.one("SELECT 1 FROM events WHERE action='SENDER_VALIDATED'")))
+check("reset re-locks the gate", validation.invalidate(actor="test")["ok"]
+      and not validation.is_sender_validated()
+      and validation.status()["steps_remaining"] == ["login", "draft", "send"])
+
+senders.get = _real_get
+
 print("── server stats ──")
 from salesos.server import _stats  # noqa: E402
 

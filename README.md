@@ -158,6 +158,29 @@ python -m salesos.cli mailbox login sales@myagency.com   # one-time visible logi
 python -m salesos.cli mailbox list
 ```
 
+### Real-world validation — the gate Sprint 8 hangs on
+
+Before any controlled automation, the sender stack must be validated by a
+**human** against **real** Gmail: visible login → dry-run draft you can see
+in Drafts → one real send that arrives. Each step records evidence, and
+`sender_validated` only flips when all three are done plus explicit arrival
+confirmation — nothing else can set it.
+
+```bash
+python -m salesos.cli mailbox validate login you@gmail.com
+python -m salesos.cli mailbox validate draft you@gmail.com --to you@gmail.com
+python -m salesos.cli mailbox validate send  you@gmail.com --to you@gmail.com
+python -m salesos.cli mailbox validate done  you@gmail.com --confirm-arrived
+python -m salesos.cli mailbox validate status
+```
+
+Full checklist and prerequisites: **[docs/REAL-WORLD-VALIDATION.md](docs/REAL-WORLD-VALIDATION.md)**.
+Offline, the real backend can be exercised without touching Google:
+
+```bash
+python scripts/validate_browser.py   # 20 checks — real Chromium vs local mock Gmail
+```
+
 `outbox` (default) writes `.eml` files — you press send. `smtp` uses env vars.
 `playwright_draft` composes in Gmail via a persistent per-mailbox Chrome
 profile and **can only save drafts**; `playwright_send` sends (Ctrl+Enter)
