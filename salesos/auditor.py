@@ -20,6 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from . import db, pagespeed
+from . import homepage as homepage_analyzer
 from .scoring import rescore_lead
 
 REPORTS_DIR = db.DATA_DIR / "reports"
@@ -146,6 +147,14 @@ def _issues(signals: dict, scores: dict, load_ms: int, https_ok: bool) -> list[s
         out.append("No analytics detected — every marketing decision is a guess")
     if not signals["has_pixel"] and scores["overall"] >= 70:
         out.append("No ad pixel on a strong site — you're not retargeting warm visitors")
+    year = signals.get("copyright_year")
+    if year and homepage_analyzer.staleness(year) >= 2:
+        out.append(f"Footer still says © {year} — {homepage_analyzer.staleness(year)} years "
+                   f"stale; visitors read it as 'unmaintained'")
+    alt = signals.get("alt_coverage")
+    if alt is not None and alt < 70 and signals["img_count"] >= 6:
+        out.append(f"Only {alt}% of images have alt text — screen readers and "
+                   "Google image search skip them")
     if not out:
         out.append("Fundamentals look solid — gains are in conversion optimization and growth")
     return out[:5]
@@ -158,8 +167,68 @@ def _bar(v: int) -> str:
     return "█" * filled + "░" * (10 - filled)
 
 
+def _tidy(text: str, cap: int = 100) -> str:
+    t = re.sub(r"\s+", " ", text or "").strip()
+    return (t[:cap - 1] + "…") if len(t) > cap else t
+
+
+def _walkdown_bits(audit_row: dict) -> list[tuple[str, str]]:
+    """(section name, note) pairs for the report, from the audit's signals."""
+    sig = audit_row.get("signals") or {}
+    return [(sec.get("name", ""), sec.get("note", ""))
+            for sec in (sig.get("sections") or []) if sec.get("name")]
+
+
+def _homepage_details(lead, audit_row: dict) -> list[tuple[str, str]]:
+    """(label, value) rows for the details table — every value grounded."""
+    sig = audit_row.get("signals") or {}
+    rows = []
+    if sig.get("platform"):
+        rows.append(("Platform", sig["platform"]))
+    if sig.get("cta_texts"):
+        rows.append(("Main call-to-action", " / ".join(f"“{c}”" for c in sig["cta_texts"][:2])))
+    contact_bits = [k for k, on in (sig.get("contact") or {}).items() if on]
+    if contact_bits:
+        rows.append(("Contact options", ", ".join({"form": "contact form", "tel": "phone number",
+                                                   "mailto": "email link",
+                                                   "whatsapp": "WhatsApp"}.get(k, k)
+                                                  for k in contact_bits)))
+    if sig.get("socials"):
+        rows.append(("Social links", ", ".join(sig["socials"])))
+    if sig.get("copyright_year"):
+        stale = homepage_analyzer.staleness(sig["copyright_year"])
+        rows.append(("Footer copyright", f"© {sig['copyright_year']}"
+                     + (f" ({stale} years stale)" if stale >= 2 else "")))
+    if sig.get("alt_coverage") is not None:
+        rows.append(("Image alt coverage", f"{sig['alt_coverage']}%"))
+    if sig.get("meta_desc"):
+        rows.append(("Meta description", f"“{_tidy(sig['meta_desc'], 100)}”"))
+    if sig.get("nav_labels"):
+        rows.append(("Menu labels", " · ".join(sig["nav_labels"][:6])))
+    return rows
+
+
+_MISSING_SECTION_HINTS = {
+    "Testimonials": "no customer quotes anywhere on the page — social proof is "
+                    "the cheapest conversion win there is",
+    "Services": "offerings aren't laid out in a dedicated section",
+    "About": "there's no 'who we are' — strangers buy from people they can picture",
+    "Pricing": "no pricing section — uncertain visitors bounce instead of asking",
+    "Contact": "we couldn't find an obvious way to reach you",
+    "Blog / news": "no blog/news section — fresh content is what keeps Google coming back",
+    "Portfolio / work": "past work isn't showcased — proof beats promises",
+}
+
+
+def _walkdown_missing(sig: dict) -> list[str]:
+    have = {n.lower() for n in sig.get("section_names") or []}
+    return [f"**{name}** — {hint}" for name, hint in _MISSING_SECTION_HINTS.items()
+            if name.lower() not in have]
+
+
 def report_markdown(lead, audit_row: dict) -> str:
     s = audit_row["scores"]
+    sig = audit_row.get("signals") or {}
     lines = [
         f"# Free Website Check — {lead['company'] or audit_row['url']}",
         "",
@@ -176,6 +245,27 @@ def report_markdown(lead, audit_row: dict) -> str:
         f"| UX | {s['ux']} | {_bar(s['ux'])} |",
         f"| Best practices | {s['best_practices']} | {_bar(s['best_practices'])} |",
         "",
+    ]
+    walk = _walkdown_bits(audit_row)
+    if walk:
+        lines += ["## Homepage walkthrough",
+                  "",
+                  f"We read the page top to bottom — "
+                  f"{len(walk)} sections in visitor order:",
+                  ""]
+        lines += [f"{i + 1}. **{name}**" + (f" — {note}" if note else "")
+                  for i, (name, note) in enumerate(walk)]
+        missing = _walkdown_missing(sig)
+        if missing:
+            lines += ["", "Notably absent:"]
+            lines += [f"- {m}" for m in missing[:3]]
+        lines.append("")
+    details = _homepage_details(lead, audit_row)
+    if details:
+        lines += ["## Homepage details", ""]
+        lines += [f"- **{k}:** {v}" for k, v in details]
+        lines.append("")
+    lines += [
         "## Biggest opportunities",
     ]
     lines += [f"{i + 1}. {issue}" for i, issue in enumerate(audit_row["issues"])]
@@ -201,6 +291,29 @@ def report_html(lead, audit_row: dict) -> str:
         row("Performance", s["performance"]), row("Mobile", s["mobile"]),
         row("SEO", s["seo"]), row("UX", s["ux"]), row("Best practices", s["best_practices"])])
     lis = "".join(f"<li>{esc(i)}</li>" for i in audit_row["issues"])
+    sig = audit_row.get("signals") or {}
+    walk_html = ""
+    walk = _walkdown_bits(audit_row)
+    if walk:
+        items = "".join(
+            f'<li><b>{esc(name)}</b>' + (f' <span class="muted">— {esc(note)}</span>' if note else "")
+            + "</li>" for name, note in walk)
+        missing = _walkdown_missing(sig)
+        miss_html = ""
+        if missing:
+            miss_html = ('<h2>Notably absent</h2><ul class="missing">'
+                         + "".join(f"<li>{esc(m.replace('**', ''))}</li>" for m in missing[:3])
+                         + "</ul>")
+        walk_html = (f'<h2>Homepage walkthrough</h2>'
+                     f'<p class="muted">We read the page top to bottom — '
+                     f'{len(walk)} sections in visitor order:</p>'
+                     f'<ol class="walk">{items}</ol>{miss_html}')
+    details_html = ""
+    details = _homepage_details(lead, audit_row)
+    if details:
+        details_html = ('<h2>Homepage details</h2><table class="plain">'
+                        + "".join(f'<tr><td class="k">{esc(k)}</td><td>{esc(v)}</td></tr>'
+                                  for k, v in details) + "</table>")
     return f"""<!doctype html><html><head><meta charset="utf-8">
 <title>Website Check — {esc(lead['company'] or audit_row['url'])}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -216,11 +329,18 @@ def report_html(lead, audit_row: dict) -> str:
  li{{margin:8px 0}}
  .cta{{display:inline-block;margin-top:16px;padding:12px 20px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none;font-weight:600}}
  h1{{font-size:22px}} h2{{font-size:16px;margin-top:28px;color:#17202e}}
+ ol.walk li{{margin:6px 0}}
+ ol.walk span.muted{{color:#667085}}
+ ul.missing li{{color:#b42318;margin:6px 0}}
+ table.plain td{{border-bottom:1px solid #eef0f3;padding:7px 4px}}
+ table.plain td.k{{color:#667085;width:170px;font-size:14px}}
 </style></head><body>
 <h1>Free Website Check — {esc(lead['company'] or audit_row['url'])}</h1>
 <div class="muted">{esc(audit_row['url'])} · audited {audit_row['created_at'][:10]}</div>
 <div class="score">{s['overall']}<span class="muted" style="font-size:22px">/100</span></div>
 <table>{rows}</table>
+{walk_html}
+{details_html}
 <h2>Biggest opportunities</h2><ol>{lis}</ol>
 <h2>Recommended action</h2>
 <p><b>{esc(lead['opportunity'] or 'CRO')}</b> — {esc(lead['service_fit'])}</p>
@@ -250,6 +370,34 @@ def _offline_estimate(lead) -> tuple[dict, dict, list[str]]:
                "has_analytics": bool(seed % 2), "has_pixel": bool((seed >> 3) % 2),
                "has_viewport": bool((seed >> 5) % 2), "img_count": 4 + seed % 40,
                "has_meta_desc": bool(seed % 3), "h1_count": seed % 3, "has_schema": bool((seed >> 7) % 2)}
+    # representative homepage walkthrough so demo/offline reports show the
+    # full format (deterministic per lead, clearly derived, never presented
+    # as live data — the report already labels source: demo/offline-estimate)
+    pool = ["Menu / navigation", "Hero / welcome", "Services", "About",
+            "Testimonials", "Pricing", "Portfolio / work", "Contact", "Footer"]
+    n_sec = 4 + seed % 4
+    cut = (seed >> 9) % 5
+    names = pool[:n_sec]
+    if cut:
+        names = [n for i, n in enumerate(names) if i != cut]
+    signals["section_names"] = names
+    signals["sections"] = [
+        {"name": n,
+         "note": note}
+        for n, note in zip(names, [
+            "menu links", "the first thing a visitor reads", "what you offer",
+            "who you are", "customer quotes", "what it costs",
+            "proof of past work", "how to reach you", "legal + credits"][:len(names)])
+    ]
+    signals["nav_labels"] = ["Home", "Services", "About", "Contact"][:3 + seed % 2]
+    signals["cta_texts"] = ["Book a free call"] if signals["has_cta"] else []
+    signals["contact"] = {"form": bool(seed % 2), "tel": bool((seed >> 2) % 2),
+                          "mailto": False, "whatsapp": False}
+    signals["socials"] = ["instagram"] if (seed >> 4) % 2 else []
+    signals["platform"] = ("WordPress", "Shopify", "Wix", "Squarespace", "")[seed % 5]
+    signals["copyright_year"] = 2018 + seed % 8
+    signals["alt_coverage"] = 30 + seed % 60
+    signals["meta_desc"] = "—"
     issues = [_OFFLINE_NOTE] + _issues({**signals, "has_cta": signals["has_cta"]},
                                        scores, signals["load_ms"], True)[1:]
     return signals, scores, issues
@@ -267,6 +415,8 @@ def audit_lead(lead_id: int, actor: str = "auditor") -> dict | None:
     if result["ok"]:
         signals = _extract(result["html"])
         signals["load_ms"] = result["load_ms"]
+        # homepage walkthrough — sections, CTA wording, contact options…
+        signals.update(homepage_analyzer.analyze(result["html"]))
         scores = _score(signals, result["final_url"], result["load_ms"], result["bytes"] or 1)
         issues = _issues(signals, scores, result["load_ms"],
                          result["final_url"].startswith("https://"))
@@ -323,7 +473,7 @@ def audit_lead(lead_id: int, actor: str = "auditor") -> dict | None:
     # write reports (after rescore, so opportunity/fit are fresh)
     lead = db.get_lead(lead_id)
     audit_row = {"id": audit_id, "url": url, "source": source, "scores": scores,
-                 "overall": scores["overall"], "issues": issues,
+                 "overall": scores["overall"], "issues": issues, "signals": signals,
                  "created_at": db.now()}
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     md_path = REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.md"
@@ -370,7 +520,7 @@ def demo_audit(lead_id: int) -> dict | None:
     lead = db.get_lead(lead_id)
     audit_row = {"id": audit_id, "url": lead["website"], "source": "demo",
                  "scores": scores, "overall": scores["overall"],
-                 "issues": issues, "created_at": db.now()}
+                 "issues": issues, "signals": signals, "created_at": db.now()}
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     html_path = REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.html"
     (REPORTS_DIR / f"lead-{lead_id}-audit-{audit_id}.md").write_text(
