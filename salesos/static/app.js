@@ -127,13 +127,66 @@ $("#add-lead-form").addEventListener("submit", async (e) => {
 
 async function importCsv() {
   const csv = $("#csv-box").value.trim();
-  if (!csv) return toast("Paste CSV first", true);
+  if (!csv) return toast("Choose or paste a CSV first — or press “See the CSV format”", true);
   const r = await post("/api/import", { csv });
   $("#import-result").textContent = r.ok
     ? ` +${r.added} added · ${r.dupes} dupes · ${r.invalid} invalid · ${r.suppressed} suppressed`
-    : r.error;
+    : (r.error || "import failed") + (r.error && r.error.includes("email column") ? " — press “See the CSV format”" : "");
+  if (!r.ok) toast(r.error || "import failed", true);
   refresh();
 }
+
+/* ---------- CSV file import + format help ---------- */
+const CSV_TEMPLATE =
+`email,name,company,website,phone,industry,country,source,notes
+owner@theshop.com,Jane,The Shop,theshop.com,+15550100,retail,US,google-maps,
+hello@fernandofitness.es,Fernando,Fernando Fitness,fernandofitness.es,,fitness,ES,instagram,met at expo`;
+
+function toggleCsvFormat() {
+  $("#csv-format").classList.toggle("hidden");
+}
+
+function downloadCsvTemplate() {
+  const blob = new Blob(["\ufeff" + CSV_TEMPLATE], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "trio-leads-template.csv";
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(a.href);
+  toast("Template downloaded — open it in Excel / Sheets, fill, save as CSV");
+}
+
+function looksLikeCsv(text) {
+  const header = (text.split(/\r?\n/, 1)[0] || "").toLowerCase();
+  return /[,@;]/.test(header) && /(mail|^|,)email(,|$)/.test(header);
+}
+
+$("#csv-file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";                       // allow re-choosing the same file
+  if (!f) return;
+  if (f.size > 5 * 1024 * 1024)
+    return toast("File too large (max 5 MB) — split the list into batches", true);
+  if (/\.(xlsx|xls|json)$/i.test(f.name))
+    return toast("That's not a CSV — in Excel/Sheets use “Save as → CSV” first", true);
+  let text;
+  try { text = await f.text(); }
+  catch { return toast("Could not read the file", true); }
+  text = text.replace(/^\ufeff/, "");         // Excel adds a BOM
+  if (!looksLikeCsv(text)) {
+    $("#csv-file-info").textContent = "";
+    toast(`“${f.name}” has no email column — press “📋 See the CSV format”`, true);
+    showCsvFormat();
+    return;
+  }
+  $("#csv-box").value = text;
+  const rows = text.trim() ? text.trim().split(/\r?\n/).length - 1 : 0;
+  $("#csv-file-info").textContent =
+    `📄 ${f.name} · ${(f.size / 1024).toFixed(1)} kB · ${rows.toLocaleString()} data row${rows === 1 ? "" : "s"} loaded — press “Import CSV”`;
+  toast(`Loaded ${f.name} — review below, then press “Import CSV”`);
+});
+
+function showCsvFormat() { $("#csv-format").classList.remove("hidden"); }
 
 /* ---------- leads ---------- */
 async function loadLeads() {
