@@ -107,6 +107,8 @@ def _map_headers(fieldnames) -> dict:
 
 
 def import_csv_text(text: str, source: str = "csv", actor: str = "prospector") -> dict:
+    # Excel prepends a UTF-8 BOM to CSVs; it would poison the first header name.
+    text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     reader = csv.DictReader(io.StringIO(text))
     mapping = _map_headers(reader.fieldnames)
     if "email" not in mapping.values():

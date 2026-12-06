@@ -47,6 +47,12 @@ csv_result = prospector.import_csv_text(
     "email,name,website\nowner@ridgecoffee.com,Sam,x.com\nnew@artstudio.io,Ada,artstudio.io\n",
     source="test")
 check("CSV: 1 new + 1 dupe", csv_result["added"] == 1 and csv_result["dupes"] == 1)
+bom_csv = prospector.import_csv_text(
+    "\ufeffemail,name,company,website\r\nbomlead@example.com,Bo,BoCo,boc.example\r\n",
+    source="test")
+check("CSV: Excel BOM + CRLF handled", bom_csv["ok"] and bom_csv["added"] == 1)
+check("CSV: rejects text without email column",
+      not prospector.import_csv_text("name,company\nJane,The Shop")["ok"])
 
 print("── auditor + scoring ──")
 a1 = auditor.demo_audit(lead_id)
