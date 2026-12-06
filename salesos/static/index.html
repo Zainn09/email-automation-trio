@@ -12,7 +12,7 @@
       if (t) document.documentElement.dataset.theme = t;
     } catch (e) { }
   </script>
-  <link rel="stylesheet" href="style.css?v=2.1">
+  <link rel="stylesheet" href="style.css?v=2.2">
 </head>
 
 <body>
@@ -69,11 +69,35 @@
             <input name="country" placeholder="country">
             <button class="primary">+ Add lead</button>
           </form>
-          <h2 style="margin-top:22px">Bulk import (paste CSV)</h2>
+          <h2 style="margin-top:22px">Bulk import (CSV file or paste)</h2>
+          <div class="csv-tools">
+            <label class="file-btn" for="csv-file">📄 Choose CSV file…</label>
+            <input type="file" id="csv-file" accept=".csv,text/csv,text/plain" hidden>
+            <button class="ghost" onclick="toggleCsvFormat()">📋 See the CSV format</button>
+            <button class="ghost" onclick="downloadCsvTemplate()">⬇ Download template</button>
+          </div>
+          <span id="csv-file-info" class="muted"></span>
           <textarea id="csv-box" rows="4"
             placeholder="email,name,company,website&#10;owner@shop.com,Jane,The Shop,theshop.com"></textarea>
           <button class="ghost" onclick="importCsv()">Import CSV</button>
           <span id="import-result" class="muted"></span>
+          <div id="csv-format" class="hidden csv-format">
+            <p class="muted">The importer needs an <b>email</b> column (that's the only required one).
+            Header names are flexible — the aliases below all work. Excel's "Save as CSV" is fine;
+            a stray BOM is handled.</p>
+            <table>
+              <tr><th>Column</th><th></th><th>Also accepted as</th><th>Example</th></tr>
+              <tr><td class="mono">email</td><td><b>required</b></td><td>e-mail, mail</td><td class="mono">owner@theshop.com</td></tr>
+              <tr><td class="mono">name</td><td>optional</td><td>contact, contact name, first name, owner</td><td class="mono">Jane</td></tr>
+              <tr><td class="mono">company</td><td>optional</td><td>business, business name</td><td class="mono">The Shop</td></tr>
+              <tr><td class="mono">website</td><td>recommended</td><td>site, url, web, domain</td><td class="mono">theshop.com</td></tr>
+              <tr><td class="mono">phone</td><td>optional</td><td>tel, telephone</td><td class="mono">+15550100</td></tr>
+              <tr><td class="mono">industry</td><td>optional</td><td>niche, category</td><td class="mono">retail</td></tr>
+              <tr><td class="mono">country</td><td>optional</td><td>region</td><td class="mono">US</td></tr>
+              <tr><td class="mono">source</td><td>optional</td><td>—</td><td class="mono">google-maps</td></tr>
+              <tr><td class="mono">notes</td><td>optional</td><td>note</td><td class="mono">met at expo</td></tr>
+            </table>
+          </div>
         </div>
 
         <div class="panel">
@@ -290,7 +314,7 @@
   </main>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="app.js?v=2.1"></script>
+  <script src="app.js?v=2.2"></script>
 </body>
 
 </html>
