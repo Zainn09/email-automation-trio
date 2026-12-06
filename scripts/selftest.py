@@ -8,6 +8,7 @@ approval → safety-gated send (outbox) → follow-ups → reply auto-stop →
 global pause → stop-contact.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from pathlib import Path
 os.environ["SALESOS_DATA"] = tempfile.mkdtemp(prefix="salesos-test-")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from salesos import auditor, db, inbox, outreach, prospector, safety  # noqa: E402
+from salesos import auditor, db, inbox, outreach, pagespeed, prospector, safety  # noqa: E402
 
 PASS = 0
 
@@ -60,6 +61,82 @@ auditor.demo_audit(r2["id"])
 auditor.demo_audit(db.get_lead_by_email("new@artstudio.io")["id"])
 check("demo audit stored", a1 is not None and a1["source"] == "demo")
 check("report written", Path(a1["report_path"]).exists())
+
+# ── enhanced report: homepage walkthrough ──
+# (a) the pure analyzer
+from salesos import homepage as homepage_mod  # noqa: E402
+
+_TEST_PAGE = """<!doctype html><html lang="en"><head><title>Test Studio</title>
+<meta name="description" content="Test studio page"><meta name="generator" content="Wix.com">
+</head><body><header><nav><a href="/">Home</a><a href="/s">Services</a></nav></header>
+<main><h1>We build things</h1><p>Nice intro paragraph here.</p>
+<a class="btn" href="#b">Book a free consultation</a>
+<section><h2>Our services</h2><ul><li>Web</li><li>Brand</li><li>SEO</li></ul></section>
+<section><h2>What our clients say</h2><blockquote>Great work.</blockquote></section>
+<section><h2>Pricing plans</h2><p>From $99.</p></section>
+<section><h2>Contact us</h2><form><input type="email"></form><a href="tel:+1555">Call</a></section>
+</main><footer><p>(c) 2019 Test Studio</p></footer></body></html>"""
+_hp = homepage_mod.analyze(_TEST_PAGE)
+check("homepage: sections classified",
+      all(n in _hp["section_names"] for n in
+          ("Services", "Testimonials", "Pricing", "Contact")))
+check("homepage: stale copyright detected",
+      _hp["copyright_year"] == 2019 and homepage_mod.staleness(2019) >= 5)
+check("homepage: CTA wording captured",
+      any("Book a free consultation" in c for c in _hp["cta_texts"]))
+check("homepage: platform + contact options",
+      _hp["platform"] == "Wix" and _hp["contact"]["form"] and _hp["contact"]["tel"])
+
+# (b) the full pipeline against a REAL local HTTP fetch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+import threading  # noqa: E402
+
+
+class _SiteHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        payload = _TEST_PAGE.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+_site = ThreadingHTTPServer(("127.0.0.1", 0), _SiteHandler)
+threading.Thread(target=_site.serve_forever, daemon=True).start()
+_site_port = _site.server_address[1]
+
+_saved_psi = pagespeed.fetch_psi
+pagespeed.fetch_psi = lambda url, **kw: None          # offline: skip the API
+_lr = prospector.add_lead("walk@localtest.dev", "Wal K", "Walkthrough Co",
+                          "localtest.dev", source="test")
+db.execute("UPDATE leads SET website=? WHERE id=?", (f"http://127.0.0.1:{_site_port}", _lr["id"]))
+_live_audit = auditor.audit_lead(_lr["id"])
+check("live audit fetched the local site", _live_audit is not None
+      and _live_audit["source"] == "live")
+_sig = json.loads(_live_audit["signals"])
+check("live signals carry the homepage map",
+      "Services" in _sig["section_names"] and _sig["copyright_year"] == 2019)
+check("stale-copyright issue raised",
+      any("2019" in i for i in json.loads(_live_audit["issues"])))
+_rep = Path(db.DATA_DIR / "reports" /
+            f"lead-{_lr['id']}-audit-{_live_audit['id']}.md").read_text()
+check("report contains the walkthrough with section names",
+      "Homepage walkthrough" in _rep and "Services" in _rep and "Testimonials" in _rep)
+check("report personalizes with CTA + platform",
+      "Book a free consultation" in _rep and "Wix" in _rep)
+_html_rep = Path(db.DATA_DIR / "reports" /
+                 f"lead-{_lr['id']}-audit-{_live_audit['id']}.html").read_text()
+check("HTML report carries the walkthrough", "Homepage walkthrough" in _html_rep
+      and "Notably absent" in _html_rep)
+check("demo report shows the walkthrough too",
+      "Homepage walkthrough" in Path(a1["report_path"]).with_suffix(".md").read_text())
+_site.shutdown()
+pagespeed.fetch_psi = _saved_psi
+
 lead = db.get_lead(lead_id)
 check("lead scored", 0 <= lead["score"] <= 100)
 check("opportunity detected", lead["opportunity"] in

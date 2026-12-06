@@ -8,7 +8,7 @@ The **trio** is the three engines:
 | Engine | What it does |
 |---|---|
 | **Prospector** | Lead intake (CSV/manual), email validation, duplicate & suppression checks, lead quality scoring (0–100) |
-| **Auditor** | Fetches each prospect's website, extracts *grounded evidence* (load time, meta tags, viewport, CTA, pixel, analytics), overlays **real Lighthouse scores via PageSpeed Insights** when reachable (`PAGESPEED_API_KEY` env — free, optional; keyless also works at low volume), scores 5 areas, generates a **1-page mini-audit report** — the reason your email deserves attention |
+| **Auditor** | Fetches each prospect's website, extracts *grounded evidence* (load time, meta tags, viewport, CTA, pixel, analytics) plus a **section-by-section homepage walkthrough** — named sections in visitor order, the site's own menu labels, CTA wording, contact options, social links, platform, image alt coverage, stale footer copyright — overlays **real Lighthouse scores via PageSpeed Insights** when reachable (`PAGESPEED_API_KEY` env — free, optional; keyless also works at low volume), scores 5 areas, generates a **personalized mini-audit report** — the reason your email deserves attention |
 | **Outreach** | Turns evidence into drafts (template / OpenAI / prompt-handoff), runs a **human approval queue**, sends only through the **safety engine**, schedules follow-ups, and stops instantly on any reply |
 
 Around them: an **SQLite lead database** (the system's memory), a
